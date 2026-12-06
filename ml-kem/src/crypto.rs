@@ -116,6 +116,16 @@ mod test {
     use array::typenum::{U2, U3};
     use hex_literal::hex;
 
+    #[cfg(feature = "zeroize")]
+    #[test]
+    fn hashers_are_zeroized_on_drop() {
+        fn assert_zeroized_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        assert_zeroized_on_drop::<Sha3_256>();
+        assert_zeroized_on_drop::<Sha3_512>();
+        assert_zeroized_on_drop::<Shake128>();
+        assert_zeroized_on_drop::<Shake256>();
+    }
+
     #[test]
     fn g() {
         let msg1 = "Input to ".as_bytes();
