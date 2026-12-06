@@ -40,6 +40,16 @@
 //! assert_eq!(k_send, k_recv);
 //! ```
 //!
+//! # Zeroization
+//!
+//! With the `zeroize` feature, a [`DecapsulationKey`] is zeroized on drop, and so are the
+//! temporaries of key generation, encapsulation and decapsulation: the seeds, the message, hash
+//! states and outputs, noise, the vectors derived from them and the re-encrypted ciphertext. This
+//! partially implements the destruction of intermediate values of FIPS 203, Section 3.3.
+//!
+//! A zeroization covers one memory location. It does not reach a register, a value the compiler
+//! spilled or moved, or a key, shared key or ciphertext once it is returned to the caller.
+//!
 //! [RFC 9180]: https://www.rfc-editor.org/info/rfc9180
 
 /// Section 2.4. Interpreting the Pseudocode
