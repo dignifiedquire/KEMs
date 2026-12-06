@@ -117,8 +117,10 @@ where
         v.decompress::<P::Dv>();
 
         let u_hat = u.ntt();
-        let sTu = multiply_accumulate(&self.s_hat, &prepare(&u_hat)).ntt_inverse();
-        let mut w = poly_sub(&v, &sTu);
+        let sTu = Intermediate::<Polynomial>::new(
+            multiply_accumulate(&self.s_hat, &prepare(&u_hat)).ntt_inverse(),
+        );
+        let mut w = Intermediate::new(poly_sub(&v, &sTu));
         Encode::<U1>::encode(w.compress::<U1>())
     }
 
