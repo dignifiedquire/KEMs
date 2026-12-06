@@ -1,6 +1,7 @@
 use crate::{
     B32, EncapsulationKey, Seed, SharedKey,
     crypto::{G, J},
+    intermediate::Intermediate,
     param::{DecapsulationKeySize, ExpandedDecapsulationKey, KemParams},
     pke::{DecryptionKey, EncryptionKey},
 };
@@ -110,9 +111,9 @@ where
     where
         R: TryCryptoRng + ?Sized,
     {
-        let d = B32::try_generate_from_rng(rng)?;
-        let z = B32::try_generate_from_rng(rng)?;
-        Ok(Self::generate_deterministic(d, z))
+        let d = Intermediate::new(B32::try_generate_from_rng(rng)?);
+        let z = Intermediate::new(B32::try_generate_from_rng(rng)?);
+        Ok(Self::generate_deterministic(*d, *z))
     }
 
     #[inline]

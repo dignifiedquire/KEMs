@@ -60,7 +60,6 @@ mod decapsulation_key;
 mod encapsulation_key;
 
 /// Temporaries zeroized when they go out of scope, with the `zeroize` feature.
-#[allow(dead_code)]
 mod intermediate;
 
 /// Section 5. The K-PKE Component Scheme

@@ -6,6 +6,7 @@ use crate::algebra::{
 };
 use crate::compress::Compress;
 use crate::crypto::{G, PRF};
+use crate::intermediate::Intermediate;
 use crate::param::{EncodedDecryptionKey, EncodedEncryptionKey, PkeParams};
 use array::typenum::{U1, Unsigned};
 use core::fmt;
@@ -78,18 +79,20 @@ where
         // Generate random seeds
         let k = P::K::U8;
         let (rho, sigma) = G(&[&d[..], &[k]]);
+        let sigma = Intermediate::new(sigma);
 
         // Sample pseudo-random matrix and vectors
         let A_hat: NttMatrix<P::K> = matrix_sample_ntt(&rho, false);
-        let s: Vector<P::K> = sample_poly_vec_cbd::<P::Eta1, P::K>(&sigma, 0);
-        let e: Vector<P::K> = sample_poly_vec_cbd::<P::Eta1, P::K>(&sigma, P::K::U8);
+        let s = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(&sigma, 0));
+        let e = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(&sigma, P::K::U8));
 
         // NTT the vectors
         let s_hat = s.ntt();
-        let e_hat = e.ntt();
+        let e_hat = Intermediate::new(e.ntt());
 
         // Compute the public value
-        let t_hat = ntt_vector_add(&matrix_multiply(&A_hat.0, &prepare(&s_hat)), &e_hat);
+        let product = Intermediate::new(matrix_multiply(&A_hat.0, &prepare(&s_hat)));
+        let t_hat = ntt_vector_add(&product, &e_hat);
 
         // Assemble the keys
         let dk = DecryptionKey { s_hat };
