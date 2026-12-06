@@ -104,7 +104,7 @@ pub(crate) fn matrix_sample_ntt<K: ArraySize>(rho: &B32, transpose: bool) -> Ntt
 /// The PRF output is secret, so each coefficient is computed arithmetically: no memory access
 /// or branch depends on the sampled bits (in particular, there is no lookup table).
 #[allow(clippy::cast_possible_truncation, reason = "x and y are at most eta")]
-pub(crate) fn sample_poly_cbd<Eta>(B: &PrfOutput<Eta>) -> Polynomial
+pub(crate) fn sample_poly_cbd<Eta>(B: &PrfOutput<Eta>, output: &mut Polynomial)
 where
     Eta: CbdSamplingSize,
 {
@@ -127,21 +127,19 @@ where
         }
     }
 
-    Polynomial::new(montgomery::canonicalize(&f))
+    montgomery::canonicalize(&f, &mut output.0);
 }
 
-pub(crate) fn sample_poly_vec_cbd<Eta, K>(sigma: &B32, start_n: u8) -> Vector<K>
+pub(crate) fn sample_poly_vec_cbd<Eta, K>(sigma: &B32, start_n: u8, output: &mut Vector<K>)
 where
     Eta: CbdSamplingSize,
     K: ArraySize,
 {
-    Vector::new(Array::from_fn(|i| {
-        let i: u8 = Truncate::truncate(i);
-        let N = start_n + i;
-        let mut prf_output = Intermediate::new(PrfOutput::<Eta>::default());
+    let mut prf_output = Intermediate::new(PrfOutput::<Eta>::default());
+    for (polynomial, N) in output.0.iter_mut().zip(start_n..) {
         PRF::<Eta>(sigma, N, &mut prf_output);
-        sample_poly_cbd::<Eta>(&prf_output)
-    }))
+        sample_poly_cbd::<Eta>(&prf_output, polynomial);
+    }
 }
 
 /// The Number Theoretic Transform (NTT) is a variant of the Discrete Fourier Transform (DFT)
@@ -702,14 +700,14 @@ mod test {
         let sigma = B32::default();
         let mut prf_output = Intermediate::new(PrfOutput::<U2>::default());
         PRF::<U2>(&sigma, 0, &mut prf_output);
-        let sample = super::sample_poly_cbd::<U2>(&prf_output).0;
+        let sample = output_of(|out| super::sample_poly_cbd::<U2>(&prf_output, out)).0;
         test_sample(&sample, &CBD2);
 
         // Eta = 3
         let sigma = B32::default();
         let mut prf_output = Intermediate::new(PrfOutput::<U3>::default());
         PRF::<U3>(&sigma, 0, &mut prf_output);
-        let sample = super::sample_poly_cbd::<U3>(&prf_output).0;
+        let sample = output_of(|out| super::sample_poly_cbd::<U3>(&prf_output, out)).0;
         test_sample(&sample, &CBD3);
     }
 
@@ -750,7 +748,7 @@ mod test {
                     }
                 }
                 assert_eq!(
-                    super::sample_poly_cbd::<Eta>(&B),
+                    output_of(|out| super::sample_poly_cbd::<Eta>(&B, out)),
                     sample_poly_cbd_reference::<Eta>(&B)
                 );
             }
@@ -759,7 +757,7 @@ mod test {
                 let mut B = Intermediate::new(PrfOutput::<Eta>::default());
                 PRF::<Eta>(&B32::from([seed; 32]), seed, &mut B);
                 assert_eq!(
-                    super::sample_poly_cbd::<Eta>(&B),
+                    output_of(|out| super::sample_poly_cbd::<Eta>(&B, out)),
                     sample_poly_cbd_reference::<Eta>(&B)
                 );
             }

@@ -136,10 +136,19 @@ fn barrett_reduce(a: i16) -> i16 {
 /// on targets without conditional moves (thumbv6m). Out of line to save code size.
 #[inline(never)]
 #[allow(clippy::cast_sign_loss, reason = "the result is in [0, q)")]
-pub(super) fn canonicalize(f: &[i16; 256]) -> Array<Elem, U256> {
+pub(super) fn canonicalize(f: &[i16; 256], output: &mut Array<Elem, U256>) {
     let mut masks = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| f[i] >> 15));
     core::hint::black_box(&mut *masks);
-    Array::from_fn(|i| Elem::new((f[i] + (masks[i] & Q)) as u16))
+    for ((out, x), mask) in output.iter_mut().zip(f).zip(masks.iter()) {
+        *out = Elem::new((x + (mask & Q)) as u16);
+    }
+}
+
+/// Returns `f` in `[0, q)`, for the kernels that return by value.
+fn canonical(f: &[i16; 256]) -> Array<Elem, U256> {
+    let mut output = Array::default();
+    canonicalize(f, &mut output);
+    output
 }
 
 /// `a + b` for canonical inputs.
@@ -147,14 +156,14 @@ pub(super) fn add(a: &Array<Elem, U256>, b: &Array<Elem, U256>) -> Array<Elem, U
     // In `[-q, q - 2]`.
     let f =
         Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(a[i]) + signed(b[i]) - Q));
-    canonicalize(&f)
+    canonical(&f)
 }
 
 /// `a - b` for canonical inputs.
 pub(super) fn sub(a: &Array<Elem, U256>, b: &Array<Elem, U256>) -> Array<Elem, U256> {
     // In `(-q, q)`.
     let f = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(a[i]) - signed(b[i])));
-    canonicalize(&f)
+    canonical(&f)
 }
 
 #[inline(always)]
@@ -195,7 +204,7 @@ pub(super) fn ntt(input: &Array<Elem, U256>, output: &mut NttPolynomial) {
     for x in f.iter_mut() {
         *x = barrett_reduce(*x);
     }
-    output.0 = canonicalize(&f);
+    canonicalize(&f, &mut output.0);
 }
 
 /// One inverse NTT layer. Values stay below `q` in absolute value.
@@ -231,7 +240,7 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     for x in f.iter_mut() {
         *x = fqmul_const(*x, INV_NTT_SCALE, qinv_multiple(INV_NTT_SCALE));
     }
-    canonicalize(&f)
+    canonical(&f)
 }
 
 /// Right operand of Algorithm 11 as `b0 * R`, `b1 * R` and `b1 * gamma * R`, computed once and
@@ -308,7 +317,7 @@ fn accumulate<'a>(
         pair[0] = montgomery_reduce(c0[i]);
         pair[1] = montgomery_reduce(c1[i]);
     }
-    NttPolynomial::new(canonicalize(&out))
+    NttPolynomial::new(canonical(&out))
 }
 
 /// `A * v`, for `A` given by rows.
@@ -428,7 +437,7 @@ mod tests {
         for chunk in inputs.chunks(256) {
             let mut f = [0i16; 256];
             f[..chunk.len()].copy_from_slice(chunk);
-            let out = canonicalize(&f);
+            let out = output_of(|out| canonicalize(&f, out));
             for (a, r) in f.iter().zip(out.iter()) {
                 assert!(r.0 < BaseField::Q);
                 assert_eq!(i64::from(r.0), modq(i64::from(*a)));

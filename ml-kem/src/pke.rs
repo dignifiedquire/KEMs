@@ -96,8 +96,10 @@ where
 
         // Sample pseudo-random matrix and vectors
         let A_hat: NttMatrix<P::K> = matrix_sample_ntt(rho, false);
-        let s = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(sigma, 0));
-        let e = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(sigma, P::K::U8));
+        let mut s = Intermediate::new(Vector::<P::K>::default());
+        sample_poly_vec_cbd::<P::Eta1, P::K>(sigma, 0, &mut s);
+        let mut e = Intermediate::new(Vector::<P::K>::default());
+        sample_poly_vec_cbd::<P::Eta1, P::K>(sigma, P::K::U8, &mut e);
 
         // NTT the vectors
         s.ntt_into(&mut dk.s_hat);
@@ -206,12 +208,15 @@ where
         #[cfg(not(feature = "alloc"))]
         let A_hat = &matrix_sample_ntt::<P::K>(&self.rho, false);
 
-        let r = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0));
-        let e1 = Intermediate::new(sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8));
+        let mut r = Intermediate::new(Vector::<P::K>::default());
+        sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0, &mut r);
+        let mut e1 = Intermediate::new(Vector::<P::K>::default());
+        sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8, &mut e1);
 
         let mut prf_output = Intermediate::new(PrfOutput::<P::Eta2>::default());
         PRF::<P::Eta2>(randomness, 2 * P::K::U8, &mut prf_output);
-        let e2 = Intermediate::new(sample_poly_cbd::<P::Eta2>(&prf_output));
+        let mut e2 = Intermediate::new(Polynomial::default());
+        sample_poly_cbd::<P::Eta2>(&prf_output, &mut e2);
 
         let mut r_hat = Intermediate::new(NttVector::<P::K>::default());
         r.ntt_into(&mut r_hat);
