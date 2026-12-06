@@ -3,7 +3,7 @@
 //! Coefficients stay partially reduced as `i16` and are reduced only with Montgomery and Barrett
 //! (multiply, shift, add), so there are no secret-dependent selects. Kernels return `[0, q)`.
 
-use super::{Elem, GAMMA, NttPolynomial, NttVector, ZETA_POW_BITREV};
+use super::{Elem, GAMMA, NttPolynomial, NttVector, Polynomial, Vector, ZETA_POW_BITREV};
 use crate::intermediate::Intermediate;
 use array::{Array, ArraySize, typenum::U256};
 
@@ -224,7 +224,7 @@ fn ntt_inverse_layer<const LEN: usize, const ITERATIONS: usize>(f: &mut [i16; 25
 }
 
 /// Algorithm 10: `NTT^-1`.
-pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
+pub(super) fn ntt_inverse(input: &Array<Elem, U256>, output: &mut Array<Elem, U256>) {
     let mut f = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(input[i])));
     let mut k = 127;
 
@@ -240,7 +240,7 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     for x in f.iter_mut() {
         *x = fqmul_const(*x, INV_NTT_SCALE, qinv_multiple(INV_NTT_SCALE));
     }
-    canonical(&f)
+    canonicalize(&f, output);
 }
 
 /// Right operand of Algorithm 11 as `b0 * R`, `b1 * R` and `b1 * gamma * R`, computed once and
@@ -293,13 +293,16 @@ pub(crate) fn multiply_accumulate<K: ArraySize>(
     b: &Array<PreparedNtt, K>,
 ) -> NttPolynomial {
     debug_assert!(K::USIZE <= 4);
-    accumulate(a.0.iter().zip(b.iter()))
+    let mut output = NttPolynomial::default();
+    accumulate(a.0.iter().zip(b.iter()), &mut output);
+    output
 }
 
 /// Sum of products of at most four `(a, b)` pairs.
 fn accumulate<'a>(
     terms: impl Iterator<Item = (&'a NttPolynomial, &'a PreparedNtt)>,
-) -> NttPolynomial {
+    output: &mut NttPolynomial,
+) {
     let mut c0 = Intermediate::new([0i32; 128]);
     let mut c1 = Intermediate::new([0i32; 128]);
 
@@ -317,26 +320,46 @@ fn accumulate<'a>(
         pair[0] = montgomery_reduce(c0[i]);
         pair[1] = montgomery_reduce(c1[i]);
     }
-    NttPolynomial::new(canonical(&out))
+    canonicalize(&out, &mut output.0);
 }
 
 /// `A * v`, for `A` given by rows.
 pub(crate) fn matrix_multiply<K: ArraySize>(
     rows: &Array<NttVector<K>, K>,
     v: &Array<PreparedNtt, K>,
-) -> NttVector<K> {
-    NttVector::new(Array::from_fn(|i| multiply_accumulate(&rows[i], v)))
+    output: &mut NttVector<K>,
+) {
+    debug_assert!(K::USIZE <= 4);
+    for (row, product) in rows.iter().zip(output.0.iter_mut()) {
+        accumulate(row.0.iter().zip(v.iter()), product);
+    }
 }
 
-/// `A^T * v`, for `A` given by rows.
-pub(crate) fn matrix_transpose_multiply<K: ArraySize>(
+/// `NTT^-1(sum_j a[j] * b[j])`.
+pub(crate) fn multiply_accumulate_and_ntt_inverse<K: ArraySize>(
+    a: &NttVector<K>,
+    b: &Array<PreparedNtt, K>,
+    output: &mut Polynomial,
+) {
+    debug_assert!(K::USIZE <= 4);
+    let mut product = Intermediate::new(NttPolynomial::default());
+    accumulate(a.0.iter().zip(b.iter()), &mut product);
+    ntt_inverse(&product.0, &mut output.0);
+}
+
+/// `NTT^-1` of each entry of `A^T * v`, for `A` given by rows.
+pub(crate) fn matrix_transpose_multiply_and_ntt_inverse<K: ArraySize>(
     rows: &Array<NttVector<K>, K>,
     v: &Array<PreparedNtt, K>,
-) -> NttVector<K> {
+    output: &mut Vector<K>,
+) {
     debug_assert!(K::USIZE <= 4);
-    NttVector::new(Array::from_fn(|i| {
-        accumulate(rows.iter().map(|row| &row.0[i]).zip(v.iter()))
-    }))
+    let mut product = Intermediate::new(NttPolynomial::default());
+    for (i, polynomial) in output.0.iter_mut().enumerate() {
+        let column = rows.iter().map(|row| &row.0[i]);
+        accumulate(column.zip(v.iter()), &mut product);
+        ntt_inverse(&product.0, &mut polynomial.0);
+    }
 }
 
 #[cfg(test)]

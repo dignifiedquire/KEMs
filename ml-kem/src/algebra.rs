@@ -14,7 +14,8 @@ use sha3::digest::XofReader;
 mod montgomery;
 
 pub(crate) use montgomery::{
-    PreparedNtt, matrix_multiply, matrix_transpose_multiply, multiply_accumulate, prepare,
+    PreparedNtt, matrix_multiply, matrix_transpose_multiply_and_ntt_inverse,
+    multiply_accumulate_and_ntt_inverse, prepare,
 };
 
 module_lattice::define_field!(BaseField, u16, u32, u64, 3329);
@@ -221,20 +222,23 @@ pub(crate) fn ntt_vector_add<K: ArraySize>(a: &NttVector<K>, b: &NttVector<K>) -
 /// The inverse NTT is the reverse of the Number Theoretic Transform, converting coefficient-wise
 /// products back into standard polynomial form while preserving correctness modulo the same prime.
 #[allow(clippy::module_name_repetitions)]
+#[cfg(test)]
 pub(crate) trait NttInverse {
     type Output;
     fn ntt_inverse(&self) -> Self::Output;
 }
 
 /// Algorithm 10: `NTT^{-1}`
+#[cfg(test)]
 impl NttInverse for NttPolynomial {
     type Output = Polynomial;
 
     fn ntt_inverse(&self) -> Polynomial {
-        Polynomial::new(montgomery::ntt_inverse(&self.0))
+        test::output_of(|out: &mut Polynomial| montgomery::ntt_inverse(&self.0, &mut out.0))
     }
 }
 
+#[cfg(test)]
 impl<K: ArraySize> NttInverse for NttVector<K> {
     type Output = Vector<K>;
 
@@ -247,7 +251,7 @@ impl<K: ArraySize> NttInverse for NttVector<K> {
 impl MultiplyNtt for BaseField {
     fn multiply_ntt(lhs: &NttPolynomial, rhs: &NttPolynomial) -> NttPolynomial {
         let lhs = NttVector::<U1>::new(Array([lhs.clone()]));
-        multiply_accumulate(&lhs, &Array([PreparedNtt::new(rhs)]))
+        montgomery::multiply_accumulate(&lhs, &Array([PreparedNtt::new(rhs)]))
     }
 }
 
@@ -369,13 +373,15 @@ mod test {
         let v: NttVector<U3> =
             super::matrix_sample_ntt::<U3>(&B32::from([8; 32]), false).0[0].clone();
         let v = output_of(|out| super::prepare(&v, out));
+        let fused: super::Vector<U3> =
+            output_of(|out| super::matrix_transpose_multiply_and_ntt_inverse(&a.0, &v, out));
+        let multiply = |rows: &NttMatrix<U3>| {
+            output_of(|out: &mut NttVector<U3>| super::matrix_multiply(&rows.0, &v, out))
+        };
+        assert_eq!(fused, multiply(&matrix_transpose(&a)).ntt_inverse());
         assert_eq!(
-            super::matrix_transpose_multiply(&a.0, &v),
-            super::matrix_multiply(&matrix_transpose(&a).0, &v)
-        );
-        assert_eq!(
-            super::matrix_transpose_multiply(&a.0, &v),
-            super::matrix_multiply(&super::matrix_sample_ntt::<U3>(&rho, true).0, &v)
+            fused,
+            multiply(&super::matrix_sample_ntt::<U3>(&rho, true)).ntt_inverse()
         );
     }
 
@@ -481,7 +487,10 @@ mod test {
             let b: NttVector<U3> =
                 NttVector::new(Array::from_fn(|i| NttPolynomial::new(pair[i + 3])));
             assert_eq!(
-                super::multiply_accumulate(&a, &output_of(|out| super::prepare(&b, out))),
+                super::montgomery::multiply_accumulate(
+                    &a,
+                    &output_of(|out| super::montgomery::prepare(&b, out))
+                ),
                 multiply_accumulate_reference(&a, &b)
             );
             assert_eq!(&a.0[0] * &b.0[0], {

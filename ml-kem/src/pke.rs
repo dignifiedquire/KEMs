@@ -1,8 +1,9 @@
 use crate::B32;
 use crate::algebra::{
-    Ntt, NttInverse, NttMatrix, NttVector, Polynomial, PreparedNtt, Vector, byte_encode_into,
-    matrix_multiply, matrix_sample_ntt, matrix_transpose_multiply, multiply_accumulate,
-    ntt_vector_add, poly_add, poly_sub, prepare, sample_poly_cbd, sample_poly_vec_cbd, vector_add,
+    Ntt, NttMatrix, NttVector, Polynomial, PreparedNtt, Vector, byte_encode_into, matrix_multiply,
+    matrix_sample_ntt, matrix_transpose_multiply_and_ntt_inverse,
+    multiply_accumulate_and_ntt_inverse, ntt_vector_add, poly_add, poly_sub, prepare,
+    sample_poly_cbd, sample_poly_vec_cbd, vector_add,
 };
 use crate::compress::Compress;
 use crate::crypto::{G, PRF, PrfOutput};
@@ -109,7 +110,8 @@ where
         // Compute the public value
         let mut multiplicand = Array::<PreparedNtt, P::K>::default();
         prepare(&dk.s_hat, &mut multiplicand);
-        let product = Intermediate::new(matrix_multiply(&A_hat.0, &multiplicand));
+        let mut product = Intermediate::new(NttVector::<P::K>::default());
+        matrix_multiply(&A_hat.0, &multiplicand, &mut product);
         let t_hat = ntt_vector_add(&product, &e_hat);
 
         EncryptionKey {
@@ -135,8 +137,8 @@ where
         u.ntt_into(&mut u_hat);
         let mut multiplicand = Array::<PreparedNtt, P::K>::default();
         prepare(&u_hat, &mut multiplicand);
-        let product = Intermediate::new(multiply_accumulate(&self.s_hat, &multiplicand));
-        let sTu = Intermediate::<Polynomial>::new(product.ntt_inverse());
+        let mut sTu = Intermediate::new(Polynomial::default());
+        multiply_accumulate_and_ntt_inverse(&self.s_hat, &multiplicand, &mut sTu);
         let mut w = Intermediate::new(poly_sub(&v, &sTu));
         byte_encode_into::<U1>(w.compress::<U1>(), message.as_mut_slice());
     }
@@ -222,15 +224,15 @@ where
         r.ntt_into(&mut r_hat);
         let mut multiplicand = Array::<PreparedNtt, P::K>::default();
         prepare(&r_hat, &mut multiplicand);
-        let product = Intermediate::new(matrix_transpose_multiply(&A_hat.0, &multiplicand));
-        let ATr = Intermediate::<Vector<P::K>>::new(product.ntt_inverse());
+        let mut ATr = Intermediate::new(Vector::<P::K>::default());
+        matrix_transpose_multiply_and_ntt_inverse(&A_hat.0, &multiplicand, &mut ATr);
         let mut u = Intermediate::new(vector_add(&ATr, &e1));
 
         let mut mu = Intermediate::<Polynomial>::new(Encode::<U1>::decode(message));
         mu.decompress::<U1>();
 
-        let product = Intermediate::new(multiply_accumulate(&self.t_hat, &multiplicand));
-        let tTr = Intermediate::<Polynomial>::new(product.ntt_inverse());
+        let mut tTr = Intermediate::new(Polynomial::default());
+        multiply_accumulate_and_ntt_inverse(&self.t_hat, &multiplicand, &mut tTr);
         let sum = Intermediate::new(poly_add(&tTr, &e2));
         let mut v = Intermediate::new(poly_add(&sum, &mu));
 
