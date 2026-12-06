@@ -197,26 +197,28 @@ impl<K: ArraySize> Ntt for Vector<K> {
     }
 }
 
-/// `a + b` in `R_q`.
-pub(crate) fn poly_add(a: &Polynomial, b: &Polynomial) -> Polynomial {
-    Polynomial::new(montgomery::add(&a.0, &b.0))
+/// `a += b` in `R_q`.
+pub(crate) fn poly_add_assign(a: &mut Polynomial, b: &Polynomial) {
+    montgomery::add_assign(&mut a.0, &b.0);
 }
 
-/// `a - b` in `R_q`.
-pub(crate) fn poly_sub(a: &Polynomial, b: &Polynomial) -> Polynomial {
-    Polynomial::new(montgomery::sub(&a.0, &b.0))
+/// `a -= b` in `R_q`.
+pub(crate) fn poly_sub_assign(a: &mut Polynomial, b: &Polynomial) {
+    montgomery::sub_assign(&mut a.0, &b.0);
 }
 
-/// `a + b` for vectors over `R_q`.
-pub(crate) fn vector_add<K: ArraySize>(a: &Vector<K>, b: &Vector<K>) -> Vector<K> {
-    Vector::new(Array::from_fn(|i| poly_add(&a.0[i], &b.0[i])))
+/// `a += b` for vectors over `R_q`.
+pub(crate) fn vector_add_assign<K: ArraySize>(a: &mut Vector<K>, b: &Vector<K>) {
+    for (a, b) in a.0.iter_mut().zip(b.0.iter()) {
+        poly_add_assign(a, b);
+    }
 }
 
-/// `a + b` for vectors over `T_q`.
-pub(crate) fn ntt_vector_add<K: ArraySize>(a: &NttVector<K>, b: &NttVector<K>) -> NttVector<K> {
-    NttVector::new(Array::from_fn(|i| {
-        NttPolynomial::new(montgomery::add(&a.0[i].0, &b.0[i].0))
-    }))
+/// `a += b` for vectors over `T_q`.
+pub(crate) fn ntt_vector_add_assign<K: ArraySize>(a: &mut NttVector<K>, b: &NttVector<K>) {
+    for (a, b) in a.0.iter_mut().zip(b.0.iter()) {
+        montgomery::add_assign(&mut a.0, &b.0);
+    }
 }
 
 /// The inverse NTT is the reverse of the Number Theoretic Transform, converting coefficient-wise

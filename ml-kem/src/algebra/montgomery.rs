@@ -144,26 +144,19 @@ pub(super) fn canonicalize(f: &[i16; 256], output: &mut Array<Elem, U256>) {
     }
 }
 
-/// Returns `f` in `[0, q)`, for the kernels that return by value.
-fn canonical(f: &[i16; 256]) -> Array<Elem, U256> {
-    let mut output = Array::default();
-    canonicalize(f, &mut output);
-    output
-}
-
-/// `a + b` for canonical inputs.
-pub(super) fn add(a: &Array<Elem, U256>, b: &Array<Elem, U256>) -> Array<Elem, U256> {
+/// `a += b` for canonical inputs.
+pub(super) fn add_assign(a: &mut Array<Elem, U256>, b: &Array<Elem, U256>) {
     // In `[-q, q - 2]`.
     let f =
         Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(a[i]) + signed(b[i]) - Q));
-    canonical(&f)
+    canonicalize(&f, a);
 }
 
-/// `a - b` for canonical inputs.
-pub(super) fn sub(a: &Array<Elem, U256>, b: &Array<Elem, U256>) -> Array<Elem, U256> {
+/// `a -= b` for canonical inputs.
+pub(super) fn sub_assign(a: &mut Array<Elem, U256>, b: &Array<Elem, U256>) {
     // In `(-q, q)`.
     let f = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(a[i]) - signed(b[i])));
-    canonical(&f)
+    canonicalize(&f, a);
 }
 
 #[inline(always)]
@@ -475,8 +468,10 @@ mod tests {
             for chunk in 0..BaseField::Q.div_ceil(256) {
                 let rhs: Array<Elem, U256> =
                     Array::from_fn(|i| Elem::new((chunk * 256 + i as u16) % BaseField::Q));
-                let sum = add(&lhs, &rhs);
-                let difference = sub(&lhs, &rhs);
+                let mut sum = lhs;
+                add_assign(&mut sum, &rhs);
+                let mut difference = lhs;
+                sub_assign(&mut difference, &rhs);
                 for i in 0..256 {
                     assert_eq!(sum[i], lhs[i] + rhs[i]);
                     assert_eq!(difference[i], lhs[i] - rhs[i]);
