@@ -8,7 +8,7 @@ use num_traits::PrimInt;
 #[cfg(feature = "ctutils")]
 use ctutils::{Choice, CtEq, CtEqSlice};
 #[cfg(feature = "zeroize")]
-use zeroize::Zeroize;
+use zeroize::{DefaultIsZeroes, Zeroize};
 
 /// Finite field with efficient modular reduction for lattice-based cryptography.
 pub trait Field: Copy + Default + Debug + PartialEq {
@@ -119,14 +119,7 @@ where
 impl<F: Field<Int: CtEq>> CtEqSlice for Elem<F> {}
 
 #[cfg(feature = "zeroize")]
-impl<F: Field> Zeroize for Elem<F>
-where
-    F::Int: Zeroize,
-{
-    fn zeroize(&mut self) {
-        self.0.zeroize();
-    }
-}
+impl<F: Field> DefaultIsZeroes for Elem<F> where F::Int: DefaultIsZeroes {}
 
 impl<F: Field> Neg for Elem<F> {
     type Output = Elem<F>;
@@ -180,10 +173,10 @@ impl<F: Field> Polynomial<F> {
 #[cfg(feature = "zeroize")]
 impl<F: Field> Zeroize for Polynomial<F>
 where
-    F::Int: Zeroize,
+    F::Int: DefaultIsZeroes,
 {
     fn zeroize(&mut self) {
-        self.0.zeroize();
+        self.0.as_mut_slice().zeroize();
     }
 }
 
@@ -260,7 +253,7 @@ impl<F: Field, K: ArraySize> Vector<F, K> {
 #[cfg(feature = "zeroize")]
 impl<F: Field, K: ArraySize> Zeroize for Vector<F, K>
 where
-    F::Int: Zeroize,
+    F::Int: DefaultIsZeroes,
 {
     fn zeroize(&mut self) {
         self.0.zeroize();
@@ -463,10 +456,10 @@ impl<F: Field<Int: CtEq>> CtEqSlice for NttPolynomial<F> {}
 #[cfg(feature = "zeroize")]
 impl<F: Field> Zeroize for NttPolynomial<F>
 where
-    F::Int: Zeroize,
+    F::Int: DefaultIsZeroes,
 {
     fn zeroize(&mut self) {
-        self.0.zeroize();
+        self.0.as_mut_slice().zeroize();
     }
 }
 
@@ -524,7 +517,7 @@ impl<F: Field<Int: CtEq>, K: ArraySize> CtEqSlice for NttVector<F, K> {}
 #[cfg(feature = "zeroize")]
 impl<F: Field, K: ArraySize> Zeroize for NttVector<F, K>
 where
-    F::Int: Zeroize,
+    F::Int: DefaultIsZeroes,
 {
     fn zeroize(&mut self) {
         self.0.zeroize();
