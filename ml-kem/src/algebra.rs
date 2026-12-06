@@ -138,7 +138,8 @@ where
     Vector::new(Array::from_fn(|i| {
         let i: u8 = Truncate::truncate(i);
         let N = start_n + i;
-        let prf_output = Intermediate::new(PRF::<Eta>(sigma, N));
+        let mut prf_output = Intermediate::new(PrfOutput::<Eta>::default());
+        PRF::<Eta>(sigma, N, &mut prf_output);
         sample_poly_cbd::<Eta>(&prf_output)
     }))
 }
@@ -287,8 +288,8 @@ const GAMMA: [Elem; 128] = {
 #[cfg(test)]
 mod test {
     use super::{
-        Array, B32, BaseField, Elem, Field, Int, Ntt, NttInverse, NttMatrix, NttPolynomial,
-        NttVector, PRF, Polynomial, U1, XOF,
+        Array, B32, BaseField, Elem, Field, Int, Intermediate, Ntt, NttInverse, NttMatrix,
+        NttPolynomial, NttVector, PRF, Polynomial, PrfOutput, U1, XOF,
     };
     use array::{
         ArraySize, Flatten,
@@ -682,13 +683,15 @@ mod test {
     fn sample_poly_cbd() {
         // Eta = 2
         let sigma = B32::default();
-        let prf_output = PRF::<U2>(&sigma, 0);
+        let mut prf_output = Intermediate::new(PrfOutput::<U2>::default());
+        PRF::<U2>(&sigma, 0, &mut prf_output);
         let sample = super::sample_poly_cbd::<U2>(&prf_output).0;
         test_sample(&sample, &CBD2);
 
         // Eta = 3
         let sigma = B32::default();
-        let prf_output = PRF::<U3>(&sigma, 0);
+        let mut prf_output = Intermediate::new(PrfOutput::<U3>::default());
+        PRF::<U3>(&sigma, 0, &mut prf_output);
         let sample = super::sample_poly_cbd::<U3>(&prf_output).0;
         test_sample(&sample, &CBD3);
     }
@@ -699,7 +702,7 @@ mod test {
         reason = "test oracle on public values"
     )]
     fn sample_poly_cbd_reference<Eta: crate::param::CbdSamplingSize>(
-        B: &crate::crypto::PrfOutput<Eta>,
+        B: &PrfOutput<Eta>,
     ) -> Polynomial {
         let eta = Eta::USIZE;
         let bit = |i: usize| Int::from((B[i / 8] >> (i % 8)) & 1);
@@ -721,7 +724,7 @@ mod test {
         fn check<Eta: crate::param::CbdSamplingSize>() {
             let width = 2 * Eta::USIZE;
             for offset in 0..(1 << width) {
-                let mut B = crate::crypto::PrfOutput::<Eta>::default();
+                let mut B = PrfOutput::<Eta>::default();
                 for i in 0..256 {
                     let pattern = (i + offset) % (1 << width);
                     for j in 0..width {
@@ -736,7 +739,8 @@ mod test {
             }
 
             for seed in 0..64u8 {
-                let B = PRF::<Eta>(&B32::from([seed; 32]), seed);
+                let mut B = Intermediate::new(PrfOutput::<Eta>::default());
+                PRF::<Eta>(&B32::from([seed; 32]), seed, &mut B);
                 assert_eq!(
                     super::sample_poly_cbd::<Eta>(&B),
                     sample_poly_cbd_reference::<Eta>(&B)

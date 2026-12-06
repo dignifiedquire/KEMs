@@ -6,7 +6,7 @@ use crate::{
     param::{EncapsulationKeySize, KemParams},
     pke::EncryptionKey,
 };
-use array::sizes::U32;
+use array::{Array, sizes::U32};
 use kem::{Ciphertext, Encapsulate, Generate};
 use module_lattice::MaybeBox;
 use rand_core::CryptoRng;
@@ -44,10 +44,12 @@ where
     #[cfg_attr(not(feature = "hazmat"), doc(hidden))]
     #[must_use]
     pub fn encapsulate_deterministic(&self, m: &B32) -> (Ciphertext<P>, SharedKey) {
-        let (K, r) = G(&[m, &self.h]);
-        let r = Intermediate::new(r);
-        let c = self.ek_pke.encrypt(m, &r);
-        (c, K)
+        let mut Kr = Intermediate::new(Array::default());
+        G(&[m, &self.h], &mut Kr);
+        let (K, r) = Kr.split_ref::<U32>();
+
+        let c = self.ek_pke.encrypt(m, r);
+        (c, *K)
     }
 
     /// Convert from an `EncryptionKey`.

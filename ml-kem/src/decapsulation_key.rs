@@ -188,11 +188,16 @@ where
 {
     fn decapsulate(&self, encapsulated_key: &Ciphertext<P>) -> SharedKey {
         let mp = Intermediate::new(self.dk_pke.decrypt(encapsulated_key));
-        let (Kp, rp) = G(&[&*mp, &self.ek.h()]);
-        let (Kp, rp) = (Intermediate::new(Kp), Intermediate::new(rp));
-        let Kbar = Intermediate::new(J(&[self.z.as_slice(), encapsulated_key.as_ref()]));
-        let cp = Intermediate::new(self.ek.ek_pke().encrypt(&mp, &rp));
-        Kbar.ct_select(&Kp, cp.ct_eq(encapsulated_key))
+
+        let mut Kr = Intermediate::new(Array::default());
+        G(&[&*mp, &self.ek.h()], &mut Kr);
+        let (Kp, rp) = Kr.split_ref::<U32>();
+
+        let mut Kbar = Intermediate::new(B32::default());
+        J(&[self.z.as_slice(), encapsulated_key.as_ref()], &mut Kbar);
+
+        let cp = Intermediate::new(self.ek.ek_pke().encrypt(&mp, rp));
+        Kbar.ct_select(Kp, cp.ct_eq(encapsulated_key))
     }
 }
 

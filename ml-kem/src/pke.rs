@@ -5,10 +5,13 @@ use crate::algebra::{
     sample_poly_cbd, sample_poly_vec_cbd, vector_add,
 };
 use crate::compress::Compress;
-use crate::crypto::{G, PRF};
+use crate::crypto::{G, PRF, PrfOutput};
 use crate::intermediate::Intermediate;
 use crate::param::{EncodedDecryptionKey, EncodedEncryptionKey, PkeParams};
-use array::typenum::{U1, Unsigned};
+use array::{
+    Array,
+    typenum::{U1, U32, Unsigned},
+};
 use core::fmt;
 use kem::{Ciphertext, InvalidKey};
 use module_lattice::{
@@ -78,13 +81,14 @@ where
     pub(crate) fn generate(d: &B32) -> (Self, EncryptionKey<P>) {
         // Generate random seeds
         let k = P::K::U8;
-        let (rho, sigma) = G(&[&d[..], &[k]]);
-        let sigma = Intermediate::new(sigma);
+        let mut seeds = Intermediate::new(Array::default());
+        G(&[&d[..], &[k]], &mut seeds);
+        let (rho, sigma) = seeds.split_ref::<U32>();
 
         // Sample pseudo-random matrix and vectors
-        let A_hat: NttMatrix<P::K> = matrix_sample_ntt(&rho, false);
-        let s = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(&sigma, 0));
-        let e = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(&sigma, P::K::U8));
+        let A_hat: NttMatrix<P::K> = matrix_sample_ntt(rho, false);
+        let s = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(sigma, 0));
+        let e = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(sigma, P::K::U8));
 
         // NTT the vectors
         let s_hat = s.ntt();
@@ -98,7 +102,7 @@ where
         let dk = DecryptionKey { s_hat };
         let ek = EncryptionKey {
             t_hat,
-            rho,
+            rho: rho.clone(),
             #[cfg(feature = "alloc")]
             A_hat,
         };
@@ -193,7 +197,8 @@ where
         let r = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0));
         let e1 = Intermediate::new(sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8));
 
-        let prf_output = Intermediate::new(PRF::<P::Eta2>(randomness, 2 * P::K::U8));
+        let mut prf_output = Intermediate::new(PrfOutput::<P::Eta2>::default());
+        PRF::<P::Eta2>(randomness, 2 * P::K::U8, &mut prf_output);
         let e2 = Intermediate::new(sample_poly_cbd::<P::Eta2>(&prf_output));
 
         let r_hat = Intermediate::<NttVector<P::K>>::new(r.ntt());

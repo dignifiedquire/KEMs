@@ -1,23 +1,19 @@
 #![allow(dead_code)]
 
-use crate::{B32, param::CbdSamplingSize};
+use crate::{B32, intermediate::Intermediate, param::CbdSamplingSize};
+use array::{Array, sizes::U64};
 use module_lattice::EncodedPolynomial;
 use sha3::{Digest, Sha3_256, Sha3_512};
-use shake::{ExtendableOutput, Shake128, Shake256, Update, XofReader};
+use shake::{
+    ExtendableOutput, Shake128, Shake256, Update, XofReader, digest::ExtendableOutputReset,
+};
 
-pub(crate) fn G(inputs: &[impl AsRef<[u8]>]) -> (B32, B32) {
+pub(crate) fn G(inputs: &[impl AsRef<[u8]>], out: &mut Intermediate<Array<u8, U64>>) {
     let mut h = Sha3_512::new();
     for x in inputs {
         Digest::update(&mut h, x);
     }
-    let out = h.finalize();
-
-    let mut a = B32::default();
-    let mut b = B32::default();
-
-    a.copy_from_slice(&out[..32]);
-    b.copy_from_slice(&out[32..]);
-    (a, b)
+    Digest::finalize_into_reset(&mut h, out);
 }
 
 pub(crate) fn H(x: impl AsRef<[u8]>) -> B32 {
@@ -32,32 +28,24 @@ pub(crate) fn H(x: impl AsRef<[u8]>) -> B32 {
     out
 }
 
-pub(crate) fn J(inputs: &[impl AsRef<[u8]>]) -> B32 {
+pub(crate) fn J(inputs: &[impl AsRef<[u8]>], out: &mut Intermediate<B32>) {
     let mut h = Shake256::default();
     for x in inputs {
         h.update(x.as_ref());
     }
-    let mut r = h.finalize_xof();
-
-    let mut out = B32::default();
-    r.read(&mut out);
-    out
+    h.finalize_xof_reset().read(out);
 }
 
 pub(crate) type PrfOutput<Eta> = EncodedPolynomial<<Eta as CbdSamplingSize>::SampleSize>;
 
-pub(crate) fn PRF<Eta>(s: &B32, b: u8) -> PrfOutput<Eta>
+pub(crate) fn PRF<Eta>(s: &B32, b: u8, out: &mut Intermediate<PrfOutput<Eta>>)
 where
     Eta: CbdSamplingSize,
 {
     let mut h = Shake256::default();
     h.update(s.as_ref());
     h.update(&[b]);
-    let mut r = h.finalize_xof();
-
-    let mut out = PrfOutput::<Eta>::default();
-    r.read(&mut out);
-    out
+    h.finalize_xof_reset().read(out);
 }
 
 pub(crate) fn XOF(rho: &B32, i: u8, j: u8) -> impl XofReader {
@@ -132,11 +120,13 @@ mod test {
     fn g() {
         let msg1 = "Input to ".as_bytes();
         let msg2 = "an invocation of G".as_bytes();
-        let (actualA, actualB) = G(&[msg1, msg2]);
+        let mut actual = Intermediate::new(Array::default());
+        G(&[msg1, msg2], &mut actual);
+        let (actualA, actualB) = actual.split_ref::<array::sizes::U32>();
         let expectedA = hex!("07dfced2a3a3feb3277cee1709818828ea6d2f42800152e9c312e848122231c2");
         let expectedB = hex!("272969098a1bbd5a0a9844e2f89f206d8f7f4599e36aecaa4793af400fd880d8");
-        assert_eq!(actualA, expectedA);
-        assert_eq!(actualB, expectedB);
+        assert_eq!(*actualA, expectedA);
+        assert_eq!(*actualB, expectedB);
     }
 
     #[test]
@@ -151,9 +141,10 @@ mod test {
     fn j() {
         let msg1 = "Input to ".as_bytes();
         let msg2 = "an invocation of J".as_bytes();
-        let actual = J(&[msg1, msg2]);
+        let mut actual = Intermediate::new(B32::default());
+        J(&[msg1, msg2], &mut actual);
         let expected = hex!("a5292293d70c8eca049cbb475c48fabd625ed2b20785a18248504d3741196b52");
-        assert_eq!(actual, expected);
+        assert_eq!(*actual, expected);
     }
 
     #[test]
@@ -161,19 +152,21 @@ mod test {
         let s = B32::try_from("Input s to an invocation of PRF2".as_bytes())
             .expect("Failed to create B32 from slice");
         let b = b'b';
-        let actual = PRF::<U2>(&s, b);
+        let mut actual = Intermediate::new(PrfOutput::<U2>::default());
+        PRF::<U2>(&s, b, &mut actual);
         let expected = hex!(
             "54c002415c2219b564d5c17b0df0c82f83ddf3fdecc7d814ed5d85457c06c2c3\
              ed0b0584f926dffb1e57c6105f8604e81c4605b93f8284e44585104101042075\
              568113c861516d91bed227638654fc7f872df205c113b8364091755b62284eec\
              a6124f2cd4c1cdf598cb8324a4f373470a8f81ee618c75cc33f66facee01c213"
         );
-        assert_eq!(actual, expected);
+        assert_eq!(*actual, expected);
 
         let s = B32::try_from("Input s to an invocation of PRF3".as_bytes())
             .expect("Failed to create B32 from slice");
         let b = b'b';
-        let actual = PRF::<U3>(&s, b);
+        let mut actual = Intermediate::new(PrfOutput::<U3>::default());
+        PRF::<U3>(&s, b, &mut actual);
         let expected = hex!(
             "5e12028f67479b862a12713cda833e21b8ccd51bff9ddc2bfb9ab2910a9dc2e6\
              c58264a3f51ccc9ef4ff936a15505e016f60c36ffe300be01b9fb12eacd57867\
@@ -182,7 +175,7 @@ mod test {
              67764b3fc6b37376453978b8f0caeb6b18c188c28ee8681e28339477e042d5a1\
              b4a12deb1de8b9dad026b4e323e03973ffbe25dd511eed5460d22a9851cfc220"
         );
-        assert_eq!(actual, expected);
+        assert_eq!(*actual, expected);
     }
 
     #[test]
