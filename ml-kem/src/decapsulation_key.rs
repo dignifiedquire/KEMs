@@ -120,10 +120,10 @@ where
     #[must_use]
     #[allow(clippy::similar_names)] // allow dk_pke, ek_pke, following the spec
     pub(crate) fn generate_deterministic(d: B32, z: B32) -> Self {
-        let (dk_pke, ek_pke) = DecryptionKey::generate(&d);
+        let mut dk_pke = MaybeBox::new(DecryptionKey::default());
+        let ek_pke = DecryptionKey::generate_into(&d, &mut dk_pke);
         let ek = EncapsulationKey::from_encryption_key(ek_pke);
 
-        let dk_pke = MaybeBox::new(dk_pke);
         let d = Some(MaybeBox::new(d));
         let z = MaybeBox::new(z);
 

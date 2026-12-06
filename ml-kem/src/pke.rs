@@ -77,8 +77,17 @@ where
     P: PkeParams,
 {
     /// Generate a new random decryption key according to the `K-PKE.KeyGen` procedure.
-    // Algorithm 12. K-PKE.KeyGen()
+    #[cfg(test)]
     pub(crate) fn generate(d: &B32) -> (Self, EncryptionKey<P>) {
+        let mut dk = Self::default();
+        let ek = Self::generate_into(d, &mut dk);
+        (dk, ek)
+    }
+
+    /// Generate a new random decryption key into `dk`, according to the `K-PKE.KeyGen`
+    /// procedure.
+    // Algorithm 12. K-PKE.KeyGen()
+    pub(crate) fn generate_into(d: &B32, dk: &mut Self) -> EncryptionKey<P> {
         // Generate random seeds
         let k = P::K::U8;
         let mut seeds = Intermediate::new(Array::default());
@@ -91,24 +100,20 @@ where
         let e = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(sigma, P::K::U8));
 
         // NTT the vectors
-        let mut s_hat = NttVector::<P::K>::default();
-        s.ntt_into(&mut s_hat);
+        s.ntt_into(&mut dk.s_hat);
         let mut e_hat = Intermediate::new(NttVector::<P::K>::default());
         e.ntt_into(&mut e_hat);
 
         // Compute the public value
-        let product = Intermediate::new(matrix_multiply(&A_hat.0, &prepare(&s_hat)));
+        let product = Intermediate::new(matrix_multiply(&A_hat.0, &prepare(&dk.s_hat)));
         let t_hat = ntt_vector_add(&product, &e_hat);
 
-        // Assemble the keys
-        let dk = DecryptionKey { s_hat };
-        let ek = EncryptionKey {
+        EncryptionKey {
             t_hat,
             rho: rho.clone(),
             #[cfg(feature = "alloc")]
             A_hat,
-        };
-        (dk, ek)
+        }
     }
 
     /// Decrypt ciphertext to obtain the encrypted value, according to the K-PKE.Decrypt procedure.
