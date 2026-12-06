@@ -243,27 +243,37 @@ pub(crate) struct PreparedNtt {
     b1_gamma: Intermediate<[i16; 128]>,
 }
 
-impl PreparedNtt {
-    pub(crate) fn new(b: &NttPolynomial) -> Self {
-        let mut out = Self {
+impl Default for PreparedNtt {
+    fn default() -> Self {
+        Self {
             b0: Intermediate::new([0; 128]),
             b1: Intermediate::new([0; 128]),
             b1_gamma: Intermediate::new([0; 128]),
-        };
-
-        for (i, pair) in b.0.chunks_exact(2).enumerate() {
-            let r2_qinv = qinv_multiple(R2);
-            out.b0[i] = fqmul_const(signed(pair[0]), R2, r2_qinv);
-            out.b1[i] = fqmul_const(signed(pair[1]), R2, r2_qinv);
-            out.b1_gamma[i] = fqmul_const(signed(pair[1]), GAMMAS_R2[i], GAMMAS_R2_QINV[i]);
         }
-
-        out
     }
 }
 
-pub(crate) fn prepare<K: ArraySize>(v: &NttVector<K>) -> Array<PreparedNtt, K> {
-    Array::from_fn(|i| PreparedNtt::new(&v.0[i]))
+impl PreparedNtt {
+    pub(crate) fn new(b: &NttPolynomial) -> Self {
+        let mut out = Self::default();
+        out.load(b);
+        out
+    }
+
+    fn load(&mut self, b: &NttPolynomial) {
+        for (i, pair) in b.0.chunks_exact(2).enumerate() {
+            let r2_qinv = qinv_multiple(R2);
+            self.b0[i] = fqmul_const(signed(pair[0]), R2, r2_qinv);
+            self.b1[i] = fqmul_const(signed(pair[1]), R2, r2_qinv);
+            self.b1_gamma[i] = fqmul_const(signed(pair[1]), GAMMAS_R2[i], GAMMAS_R2_QINV[i]);
+        }
+    }
+}
+
+pub(crate) fn prepare<K: ArraySize>(v: &NttVector<K>, output: &mut Array<PreparedNtt, K>) {
+    for (polynomial, prepared) in v.0.iter().zip(output.iter_mut()) {
+        prepared.load(polynomial);
+    }
 }
 
 /// Algorithms 11 and 12 summed over a vector: `sum_j a[j] * b[j]`.
@@ -333,7 +343,7 @@ pub(crate) fn matrix_transpose_multiply<K: ArraySize>(
 )]
 mod tests {
     use super::*;
-    use crate::algebra::BaseField;
+    use crate::algebra::{BaseField, test::output_of};
     use module_lattice::Field;
 
     fn modq(x: i64) -> i64 {
@@ -456,7 +466,7 @@ mod tests {
             let v: NttVector<U4> = NttVector::new(Array::from_fn(|_| {
                 NttPolynomial::new(Array::from_fn(|_| b))
             }));
-            let fast = multiply_accumulate(&a, &prepare(&v));
+            let fast = multiply_accumulate(&a, &output_of(|out| prepare(&v, out)));
             let slow = super::super::test::multiply_accumulate_reference(&a, &v);
             assert_eq!(fast, slow);
         }

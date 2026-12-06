@@ -350,7 +350,7 @@ mod test {
         let a: NttMatrix<U3> = super::matrix_sample_ntt(&rho, false);
         let v: NttVector<U3> =
             super::matrix_sample_ntt::<U3>(&B32::from([8; 32]), false).0[0].clone();
-        let v = super::prepare(&v);
+        let v = output_of(|out| super::prepare(&v, out));
         assert_eq!(
             super::matrix_transpose_multiply(&a.0, &v),
             super::matrix_multiply(&matrix_transpose(&a).0, &v)
@@ -463,7 +463,7 @@ mod test {
             let b: NttVector<U3> =
                 NttVector::new(Array::from_fn(|i| NttPolynomial::new(pair[i + 3])));
             assert_eq!(
-                super::multiply_accumulate(&a, &super::prepare(&b)),
+                super::multiply_accumulate(&a, &output_of(|out| super::prepare(&b, out))),
                 multiply_accumulate_reference(&a, &b)
             );
             assert_eq!(&a.0[0] * &b.0[0], {
