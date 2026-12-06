@@ -91,8 +91,10 @@ where
         let e = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(sigma, P::K::U8));
 
         // NTT the vectors
-        let s_hat = s.ntt();
-        let e_hat = Intermediate::new(e.ntt());
+        let mut s_hat = NttVector::<P::K>::default();
+        s.ntt_into(&mut s_hat);
+        let mut e_hat = Intermediate::new(NttVector::<P::K>::default());
+        e.ntt_into(&mut e_hat);
 
         // Compute the public value
         let product = Intermediate::new(matrix_multiply(&A_hat.0, &prepare(&s_hat)));
@@ -120,7 +122,8 @@ where
         let mut v: Polynomial = Encode::<P::Dv>::decode(c2);
         v.decompress::<P::Dv>();
 
-        let u_hat = u.ntt();
+        let mut u_hat = NttVector::<P::K>::default();
+        u.ntt_into(&mut u_hat);
         let product = Intermediate::new(multiply_accumulate(&self.s_hat, &prepare(&u_hat)));
         let sTu = Intermediate::<Polynomial>::new(product.ntt_inverse());
         let mut w = Intermediate::new(poly_sub(&v, &sTu));
@@ -201,7 +204,8 @@ where
         PRF::<P::Eta2>(randomness, 2 * P::K::U8, &mut prf_output);
         let e2 = Intermediate::new(sample_poly_cbd::<P::Eta2>(&prf_output));
 
-        let r_hat = Intermediate::<NttVector<P::K>>::new(r.ntt());
+        let mut r_hat = Intermediate::new(NttVector::<P::K>::default());
+        r.ntt_into(&mut r_hat);
         let r_hat = prepare(&r_hat);
         let product = Intermediate::new(matrix_transpose_multiply(&A_hat.0, &r_hat));
         let ATr = Intermediate::<Vector<P::K>>::new(product.ntt_inverse());

@@ -180,7 +180,7 @@ fn ntt_layer<const LEN: usize, const ITERATIONS: usize>(f: &mut [i16; 256], k: &
 }
 
 /// Algorithm 9: `NTT`.
-pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
+pub(super) fn ntt(input: &Array<Elem, U256>, output: &mut NttPolynomial) {
     let mut f = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(input[i])));
     let mut k = 1;
 
@@ -195,7 +195,7 @@ pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
     for x in f.iter_mut() {
         *x = barrett_reduce(*x);
     }
-    NttPolynomial::new(canonicalize(&f))
+    output.0 = canonicalize(&f);
 }
 
 /// One inverse NTT layer. Values stay below `q` in absolute value.

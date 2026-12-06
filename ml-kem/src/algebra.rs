@@ -149,23 +149,33 @@ where
 /// coefficient-wise multiplications modulo a fixed prime.
 pub(crate) trait Ntt {
     type Output;
-    fn ntt(&self) -> Self::Output;
+    fn ntt_into(&self, output: &mut Self::Output);
+
+    #[cfg(test)]
+    fn ntt(&self) -> Self::Output
+    where
+        Self::Output: Default,
+    {
+        test::output_of(|output| self.ntt_into(output))
+    }
 }
 
 /// Algorithm 9: `NTT`
 impl Ntt for Polynomial {
     type Output = NttPolynomial;
 
-    fn ntt(&self) -> NttPolynomial {
-        montgomery::ntt(&self.0)
+    fn ntt_into(&self, output: &mut NttPolynomial) {
+        montgomery::ntt(&self.0, output);
     }
 }
 
 impl<K: ArraySize> Ntt for Vector<K> {
     type Output = NttVector<K>;
 
-    fn ntt(&self) -> NttVector<K> {
-        NttVector::new(Array::from_fn(|i| self.0[i].ntt()))
+    fn ntt_into(&self, output: &mut NttVector<K>) {
+        for (polynomial, transformed) in self.0.iter().zip(output.0.iter_mut()) {
+            polynomial.ntt_into(transformed);
+        }
     }
 }
 
@@ -295,6 +305,13 @@ mod test {
         ArraySize, Flatten,
         typenum::{U2, U3, U8, U256},
     };
+
+    /// Returns what `fill` writes into a default value.
+    pub(crate) fn output_of<T: Default>(fill: impl FnOnce(&mut T)) -> T {
+        let mut output = T::default();
+        fill(&mut output);
+        output
+    }
 
     /// A polynomial with only a scalar component, to make simple test cases
     fn const_ntt(x: Int) -> NttPolynomial {
