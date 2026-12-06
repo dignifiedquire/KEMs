@@ -1,6 +1,7 @@
 use crate::{
     B32, SharedKey,
     crypto::{G, H},
+    intermediate::Intermediate,
     kem::{InvalidKey, Kem, Key, KeyExport, KeySizeUser, TryKeyInit},
     param::{EncapsulationKeySize, KemParams},
     pke::EncryptionKey,
@@ -44,6 +45,7 @@ where
     #[must_use]
     pub fn encapsulate_deterministic(&self, m: &B32) -> (Ciphertext<P>, SharedKey) {
         let (K, r) = G(&[m, &self.h]);
+        let r = Intermediate::new(r);
         let c = self.ek_pke.encrypt(m, &r);
         (c, K)
     }
@@ -79,7 +81,7 @@ where
     where
         R: CryptoRng + ?Sized,
     {
-        let m = B32::generate_from_rng(rng);
+        let m = Intermediate::new(B32::generate_from_rng(rng));
         self.encapsulate_deterministic(&m)
     }
 }

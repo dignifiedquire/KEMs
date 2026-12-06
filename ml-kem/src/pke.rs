@@ -189,22 +189,26 @@ where
         #[cfg(not(feature = "alloc"))]
         let A_hat = &matrix_sample_ntt::<P::K>(&self.rho, false);
 
-        let r = sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0);
-        let e1 = sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8);
+        let r = Intermediate::new(sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0));
+        let e1 = Intermediate::new(sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8));
 
-        let prf_output = PRF::<P::Eta2>(randomness, 2 * P::K::U8);
-        let e2: Polynomial = sample_poly_cbd::<P::Eta2>(&prf_output);
+        let prf_output = Intermediate::new(PRF::<P::Eta2>(randomness, 2 * P::K::U8));
+        let e2 = Intermediate::new(sample_poly_cbd::<P::Eta2>(&prf_output));
 
-        let r_hat: NttVector<P::K> = r.ntt();
+        let r_hat = Intermediate::<NttVector<P::K>>::new(r.ntt());
         let r_hat = prepare(&r_hat);
-        let ATr: Vector<P::K> = matrix_transpose_multiply(&A_hat.0, &r_hat).ntt_inverse();
-        let mut u = vector_add(&ATr, &e1);
+        let ATr = Intermediate::<Vector<P::K>>::new(
+            matrix_transpose_multiply(&A_hat.0, &r_hat).ntt_inverse(),
+        );
+        let mut u = Intermediate::new(vector_add(&ATr, &e1));
 
-        let mut mu: Polynomial = Encode::<U1>::decode(message);
+        let mut mu = Intermediate::<Polynomial>::new(Encode::<U1>::decode(message));
         mu.decompress::<U1>();
 
-        let tTr: Polynomial = multiply_accumulate(&self.t_hat, &r_hat).ntt_inverse();
-        let mut v = poly_add(&poly_add(&tTr, &e2), &mu);
+        let tTr =
+            Intermediate::<Polynomial>::new(multiply_accumulate(&self.t_hat, &r_hat).ntt_inverse());
+        let sum = Intermediate::new(poly_add(&tTr, &e2));
+        let mut v = Intermediate::new(poly_add(&sum, &mu));
 
         let c1 = Encode::<P::Du>::encode(u.compress::<P::Du>());
         let c2 = Encode::<P::Dv>::encode(v.compress::<P::Dv>());
