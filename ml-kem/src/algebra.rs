@@ -1,6 +1,7 @@
 use crate::{
     B32,
     crypto::{PRF, PrfOutput, XOF},
+    intermediate::Intermediate,
     param::CbdSamplingSize,
 };
 use array::{Array, ArraySize, typenum::U1};
@@ -111,7 +112,7 @@ where
     let ones: u32 = (0..8).fold(0, |m, k| m | (1 << (k * eta)));
     let field: u32 = (1 << eta) - 1;
 
-    let mut f = [0i16; 256];
+    let mut f = Intermediate::new([0i16; 256]);
     for (bytes, coeffs) in B.chunks_exact(eta).zip(f.chunks_exact_mut(4)) {
         let t = bytes
             .iter()
@@ -137,7 +138,7 @@ where
     Vector::new(Array::from_fn(|i| {
         let i: u8 = Truncate::truncate(i);
         let N = start_n + i;
-        let prf_output = PRF::<Eta>(sigma, N);
+        let prf_output = Intermediate::new(PRF::<Eta>(sigma, N));
         sample_poly_cbd::<Eta>(&prf_output)
     }))
 }

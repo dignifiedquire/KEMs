@@ -4,6 +4,7 @@
 //! (multiply, shift, add), so there are no secret-dependent selects. Kernels return `[0, q)`.
 
 use super::{Elem, GAMMA, NttPolynomial, NttVector, ZETA_POW_BITREV};
+use crate::intermediate::Intermediate;
 use array::{Array, ArraySize, typenum::U256};
 
 pub(super) const Q: i16 = 3329;
@@ -136,22 +137,23 @@ fn barrett_reduce(a: i16) -> i16 {
 #[inline(never)]
 #[allow(clippy::cast_sign_loss, reason = "the result is in [0, q)")]
 pub(super) fn canonicalize(f: &[i16; 256]) -> Array<Elem, U256> {
-    let mut masks: [i16; 256] = core::array::from_fn(|i| f[i] >> 15);
-    core::hint::black_box(&mut masks);
+    let mut masks = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| f[i] >> 15));
+    core::hint::black_box(&mut *masks);
     Array::from_fn(|i| Elem::new((f[i] + (masks[i] & Q)) as u16))
 }
 
 /// `a + b` for canonical inputs.
 pub(super) fn add(a: &Array<Elem, U256>, b: &Array<Elem, U256>) -> Array<Elem, U256> {
     // In `[-q, q - 2]`.
-    let f: [i16; 256] = core::array::from_fn(|i| signed(a[i]) + signed(b[i]) - Q);
+    let f =
+        Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(a[i]) + signed(b[i]) - Q));
     canonicalize(&f)
 }
 
 /// `a - b` for canonical inputs.
 pub(super) fn sub(a: &Array<Elem, U256>, b: &Array<Elem, U256>) -> Array<Elem, U256> {
     // In `(-q, q)`.
-    let f: [i16; 256] = core::array::from_fn(|i| signed(a[i]) - signed(b[i]));
+    let f = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(a[i]) - signed(b[i])));
     canonicalize(&f)
 }
 
@@ -179,7 +181,7 @@ fn ntt_layer<const LEN: usize, const ITERATIONS: usize>(f: &mut [i16; 256], k: &
 
 /// Algorithm 9: `NTT`.
 pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
-    let mut f: [i16; 256] = core::array::from_fn(|i| signed(input[i]));
+    let mut f = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(input[i])));
     let mut k = 1;
 
     ntt_layer::<128, 1>(&mut f, &mut k);
@@ -190,7 +192,7 @@ pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
     ntt_layer::<4, 32>(&mut f, &mut k);
     ntt_layer::<2, 64>(&mut f, &mut k);
 
-    for x in &mut f {
+    for x in f.iter_mut() {
         *x = barrett_reduce(*x);
     }
     NttPolynomial::new(canonicalize(&f))
@@ -214,7 +216,7 @@ fn ntt_inverse_layer<const LEN: usize, const ITERATIONS: usize>(f: &mut [i16; 25
 
 /// Algorithm 10: `NTT^-1`.
 pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
-    let mut f: [i16; 256] = core::array::from_fn(|i| signed(input[i]));
+    let mut f = Intermediate::<[i16; 256]>::new(core::array::from_fn(|i| signed(input[i])));
     let mut k = 127;
 
     ntt_inverse_layer::<2, 64>(&mut f, &mut k);
@@ -226,7 +228,7 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     ntt_inverse_layer::<128, 1>(&mut f, &mut k);
 
     // Scale by 128^-1.
-    for x in &mut f {
+    for x in f.iter_mut() {
         *x = fqmul_const(*x, INV_NTT_SCALE, qinv_multiple(INV_NTT_SCALE));
     }
     canonicalize(&f)
@@ -236,17 +238,17 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
 /// reused across matrix rows.
 #[derive(Clone)]
 pub(crate) struct PreparedNtt {
-    b0: [i16; 128],
-    b1: [i16; 128],
-    b1_gamma: [i16; 128],
+    b0: Intermediate<[i16; 128]>,
+    b1: Intermediate<[i16; 128]>,
+    b1_gamma: Intermediate<[i16; 128]>,
 }
 
 impl PreparedNtt {
     pub(crate) fn new(b: &NttPolynomial) -> Self {
         let mut out = Self {
-            b0: [0; 128],
-            b1: [0; 128],
-            b1_gamma: [0; 128],
+            b0: Intermediate::new([0; 128]),
+            b1: Intermediate::new([0; 128]),
+            b1_gamma: Intermediate::new([0; 128]),
         };
 
         for (i, pair) in b.0.chunks_exact(2).enumerate() {
@@ -279,8 +281,8 @@ pub(crate) fn multiply_accumulate<K: ArraySize>(
 fn accumulate<'a>(
     terms: impl Iterator<Item = (&'a NttPolynomial, &'a PreparedNtt)>,
 ) -> NttPolynomial {
-    let mut c0 = [0i32; 128];
-    let mut c1 = [0i32; 128];
+    let mut c0 = Intermediate::new([0i32; 128]);
+    let mut c1 = Intermediate::new([0i32; 128]);
 
     for (a, b) in terms {
         for (i, pair) in a.0.chunks_exact(2).enumerate() {
@@ -291,7 +293,7 @@ fn accumulate<'a>(
         }
     }
 
-    let mut out = [0i16; 256];
+    let mut out = Intermediate::new([0i16; 256]);
     for (i, pair) in out.chunks_exact_mut(2).enumerate() {
         pair[0] = montgomery_reduce(c0[i]);
         pair[1] = montgomery_reduce(c1[i]);

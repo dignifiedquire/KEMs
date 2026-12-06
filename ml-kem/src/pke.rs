@@ -117,9 +117,8 @@ where
         v.decompress::<P::Dv>();
 
         let u_hat = u.ntt();
-        let sTu = Intermediate::<Polynomial>::new(
-            multiply_accumulate(&self.s_hat, &prepare(&u_hat)).ntt_inverse(),
-        );
+        let product = Intermediate::new(multiply_accumulate(&self.s_hat, &prepare(&u_hat)));
+        let sTu = Intermediate::<Polynomial>::new(product.ntt_inverse());
         let mut w = Intermediate::new(poly_sub(&v, &sTu));
         Encode::<U1>::encode(w.compress::<U1>())
     }
@@ -199,16 +198,15 @@ where
 
         let r_hat = Intermediate::<NttVector<P::K>>::new(r.ntt());
         let r_hat = prepare(&r_hat);
-        let ATr = Intermediate::<Vector<P::K>>::new(
-            matrix_transpose_multiply(&A_hat.0, &r_hat).ntt_inverse(),
-        );
+        let product = Intermediate::new(matrix_transpose_multiply(&A_hat.0, &r_hat));
+        let ATr = Intermediate::<Vector<P::K>>::new(product.ntt_inverse());
         let mut u = Intermediate::new(vector_add(&ATr, &e1));
 
         let mut mu = Intermediate::<Polynomial>::new(Encode::<U1>::decode(message));
         mu.decompress::<U1>();
 
-        let tTr =
-            Intermediate::<Polynomial>::new(multiply_accumulate(&self.t_hat, &r_hat).ntt_inverse());
+        let product = Intermediate::new(multiply_accumulate(&self.t_hat, &r_hat));
+        let tTr = Intermediate::<Polynomial>::new(product.ntt_inverse());
         let sum = Intermediate::new(poly_add(&tTr, &e2));
         let mut v = Intermediate::new(poly_add(&sum, &mu));
 
