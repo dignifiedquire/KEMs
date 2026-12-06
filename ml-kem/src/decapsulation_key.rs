@@ -51,7 +51,7 @@ where
     #[inline]
     #[must_use]
     pub fn from_seed(seed: Seed) -> Self {
-        let (d, z) = seed.split();
+        let (d, z) = seed.split_ref();
         Self::generate_deterministic(d, z)
     }
 
@@ -111,23 +111,33 @@ where
     where
         R: TryCryptoRng + ?Sized,
     {
-        let d = Intermediate::new(B32::try_generate_from_rng(rng)?);
-        let z = Intermediate::new(B32::try_generate_from_rng(rng)?);
-        Ok(Self::generate_deterministic(*d, *z))
+        let mut d = Intermediate::new(B32::default());
+        rng.try_fill_bytes(d.as_mut_slice())?;
+        let mut z = Intermediate::new(B32::default());
+        rng.try_fill_bytes(z.as_mut_slice())?;
+        Ok(Self::generate_deterministic(&d, &z))
     }
 
     #[inline]
     #[must_use]
     #[allow(clippy::similar_names)] // allow dk_pke, ek_pke, following the spec
-    pub(crate) fn generate_deterministic(d: B32, z: B32) -> Self {
+    pub(crate) fn generate_deterministic(d: &B32, z: &B32) -> Self {
         let mut dk_pke = MaybeBox::new(DecryptionKey::default());
-        let ek_pke = DecryptionKey::generate_into(&d, &mut dk_pke);
+        let ek_pke = DecryptionKey::generate_into(d, &mut dk_pke);
         let ek = EncapsulationKey::from_encryption_key(ek_pke);
 
-        let d = Some(MaybeBox::new(d));
-        let z = MaybeBox::new(z);
+        // The seeds are copied in place, so that no temporary holds them.
+        let mut seed_d = MaybeBox::new(B32::default());
+        seed_d.copy_from_slice(d);
+        let mut seed_z = MaybeBox::new(B32::default());
+        seed_z.copy_from_slice(z);
 
-        Self { dk_pke, ek, d, z }
+        Self {
+            dk_pke,
+            ek,
+            d: Some(seed_d),
+            z: seed_z,
+        }
     }
 }
 
@@ -240,7 +250,8 @@ where
 {
     #[inline]
     fn new(seed: &Seed) -> Self {
-        Self::from_seed(*seed)
+        let (d, z) = seed.split_ref();
+        Self::generate_deterministic(d, z)
     }
 }
 

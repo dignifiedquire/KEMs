@@ -7,7 +7,7 @@ use crate::{
     pke::EncryptionKey,
 };
 use array::{Array, sizes::U32};
-use kem::{Ciphertext, Encapsulate, Generate};
+use kem::{Ciphertext, Encapsulate};
 use module_lattice::MaybeBox;
 use rand_core::CryptoRng;
 
@@ -84,7 +84,8 @@ where
     where
         R: CryptoRng + ?Sized,
     {
-        let m = Intermediate::new(B32::generate_from_rng(rng));
+        let mut m = Intermediate::new(B32::default());
+        rng.fill_bytes(m.as_mut_slice());
         self.encapsulate_deterministic(&m)
     }
 }
