@@ -80,7 +80,7 @@ pub trait PkeParams: Kem<SharedKeySize = U32> + ParameterSet {
     fn encode_u12(p: &NttVector<Self::K>) -> EncodedNttVector<Self>;
     fn decode_u12(v: &EncodedNttVector<Self>) -> NttVector<Self::K>;
 
-    fn concat_ct(u: EncodedU<Self>, v: EncodedV<Self>) -> Ciphertext<Self>;
+    fn split_ct_mut(ct: &mut Ciphertext<Self>) -> (&mut EncodedU<Self>, &mut EncodedV<Self>);
     fn split_ct(ct: &Ciphertext<Self>) -> (&EncodedU<Self>, &EncodedV<Self>);
 
     fn concat_ek(t_hat: EncodedNttVector<Self>, rho: B32) -> EncodedEncryptionKey<Self>;
@@ -115,8 +115,8 @@ where
         Encode::<U12>::decode(v)
     }
 
-    fn concat_ct(u: EncodedU<Self>, v: EncodedV<Self>) -> Ciphertext<Self> {
-        u.concat(v)
+    fn split_ct_mut(ct: &mut Ciphertext<Self>) -> (&mut EncodedU<Self>, &mut EncodedV<Self>) {
+        ct.split_ref_mut()
     }
 
     fn split_ct(ct: &Ciphertext<Self>) -> (&EncodedU<Self>, &EncodedV<Self>) {

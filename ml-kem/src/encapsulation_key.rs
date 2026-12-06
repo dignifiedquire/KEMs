@@ -48,7 +48,8 @@ where
         G(&[m, &self.h], &mut Kr);
         let (K, r) = Kr.split_ref::<U32>();
 
-        let c = self.ek_pke.encrypt(m, r);
+        let mut c = Ciphertext::<P>::default();
+        self.ek_pke.encrypt(m, r, &mut c);
         (c, *K)
     }
 

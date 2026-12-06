@@ -1,8 +1,8 @@
 use crate::B32;
 use crate::algebra::{
-    Ntt, NttInverse, NttMatrix, NttVector, Polynomial, PreparedNtt, Vector, matrix_multiply,
-    matrix_sample_ntt, matrix_transpose_multiply, multiply_accumulate, ntt_vector_add, poly_add,
-    poly_sub, prepare, sample_poly_cbd, sample_poly_vec_cbd, vector_add,
+    Ntt, NttInverse, NttMatrix, NttVector, Polynomial, PreparedNtt, Vector, byte_encode_into,
+    matrix_multiply, matrix_sample_ntt, matrix_transpose_multiply, multiply_accumulate,
+    ntt_vector_add, poly_add, poly_sub, prepare, sample_poly_cbd, sample_poly_vec_cbd, vector_add,
 };
 use crate::compress::Compress;
 use crate::crypto::{G, PRF, PrfOutput};
@@ -15,7 +15,7 @@ use array::{
 use core::fmt;
 use kem::{Ciphertext, InvalidKey};
 use module_lattice::{
-    Encode,
+    Encode, EncodedPolynomialSize,
     ctutils::{Choice, CtEq},
 };
 
@@ -122,7 +122,7 @@ where
 
     /// Decrypt ciphertext to obtain the encrypted value, according to the K-PKE.Decrypt procedure.
     // Algorithm 14. kK-PKE.Decrypt(dk_PKE, c)
-    pub(crate) fn decrypt(&self, ciphertext: &Ciphertext<P>) -> B32 {
+    pub(crate) fn decrypt(&self, ciphertext: &Ciphertext<P>, message: &mut Intermediate<B32>) {
         let (c1, c2) = P::split_ct(ciphertext);
 
         let mut u: Vector<P::K> = Encode::<P::Du>::decode(c1);
@@ -138,7 +138,7 @@ where
         let product = Intermediate::new(multiply_accumulate(&self.s_hat, &multiplicand));
         let sTu = Intermediate::<Polynomial>::new(product.ntt_inverse());
         let mut w = Intermediate::new(poly_sub(&v, &sTu));
-        Encode::<U1>::encode(w.compress::<U1>())
+        byte_encode_into::<U1>(w.compress::<U1>(), message.as_mut_slice());
     }
 
     /// Represent this decryption key as a byte array `(s_hat)`
@@ -201,7 +201,7 @@ where
 {
     /// Encrypt the specified message for the holder of the corresponding decryption key, using the
     /// provided randomness, according the `K-PKE.Encrypt` procedure.
-    pub(crate) fn encrypt(&self, message: &B32, randomness: &B32) -> Ciphertext<P> {
+    pub(crate) fn encrypt(&self, message: &B32, randomness: &B32, ciphertext: &mut Ciphertext<P>) {
         // Algorithm 14 order: the matrix (steps 4-8) before the secrets (steps 9-17).
         #[cfg(feature = "alloc")]
         let A_hat = &self.A_hat;
@@ -234,9 +234,13 @@ where
         let sum = Intermediate::new(poly_add(&tTr, &e2));
         let mut v = Intermediate::new(poly_add(&sum, &mu));
 
-        let c1 = Encode::<P::Du>::encode(u.compress::<P::Du>());
-        let c2 = Encode::<P::Dv>::encode(v.compress::<P::Dv>());
-        P::concat_ct(c1, c2)
+        let (c1, c2) = P::split_ct_mut(ciphertext);
+        u.compress::<P::Du>();
+        let polynomials = c1.chunks_exact_mut(EncodedPolynomialSize::<P::Du>::USIZE);
+        for (polynomial, encoded) in u.0.iter().zip(polynomials) {
+            byte_encode_into::<P::Du>(polynomial, encoded);
+        }
+        byte_encode_into::<P::Dv>(v.compress::<P::Dv>(), c2);
     }
 
     /// Represent this encryption key as a byte array `(t_hat || rho)`
@@ -311,9 +315,11 @@ mod test {
         let randomness = B32::default();
 
         let (dk, ek) = DecryptionKey::<P>::generate(&d);
-        let encrypted = ek.encrypt(&original, &randomness);
-        let decrypted = dk.decrypt(&encrypted);
-        assert_eq!(original, decrypted);
+        let mut encrypted = Ciphertext::<P>::default();
+        ek.encrypt(&original, &randomness, &mut encrypted);
+        let mut decrypted = Intermediate::new(B32::default());
+        dk.decrypt(&encrypted, &mut decrypted);
+        assert_eq!(original, *decrypted);
     }
 
     #[test]

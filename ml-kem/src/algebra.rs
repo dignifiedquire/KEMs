@@ -4,8 +4,11 @@ use crate::{
     intermediate::Intermediate,
     param::CbdSamplingSize,
 };
-use array::{Array, ArraySize, typenum::U1};
-use module_lattice::{Field, MultiplyNtt, Truncate};
+use array::{
+    Array, ArraySize,
+    typenum::{U1, Unsigned},
+};
+use module_lattice::{EncodingSize, Field, MultiplyNtt, Truncate};
 use sha3::digest::XofReader;
 
 mod montgomery;
@@ -94,6 +97,22 @@ pub(crate) fn matrix_sample_ntt<K: ArraySize>(rho: &B32, transpose: bool) -> Ntt
             sample_ntt(&mut xof)
         }))
     }))
+}
+
+/// Algorithm 4: `ByteEncode_d`, written to `bytes` so that no temporary holds the encoding.
+///
+/// The coefficients must be below `2^d`, and `bytes` must hold `32 d` bytes.
+pub(crate) fn byte_encode_into<D: EncodingSize>(p: &Polynomial, bytes: &mut [u8]) {
+    debug_assert_eq!(bytes.len(), 32 * D::USIZE);
+    let groups = p.0.chunks_exact(D::ValueStep::USIZE);
+    for (values, encoded) in groups.zip(bytes.chunks_exact_mut(D::ByteStep::USIZE)) {
+        let packed = values.iter().rev().fold(0u128, |packed, value| {
+            (packed << D::USIZE) | u128::from(value.0)
+        });
+        for (byte, value) in encoded.iter_mut().zip(packed.to_le_bytes()) {
+            *byte = value;
+        }
+    }
 }
 
 /// Algorithm 8: `SamplePolyCBD_eta(B)`
@@ -301,8 +320,9 @@ mod test {
     };
     use array::{
         ArraySize, Flatten,
-        typenum::{U2, U3, U8, U256},
+        typenum::{U2, U3, U4, U5, U8, U10, U11, U256},
     };
+    use module_lattice::Encode;
 
     /// Returns what `fill` writes into a default value.
     pub(crate) fn output_of<T: Default>(fill: impl FnOnce(&mut T)) -> T {
@@ -765,5 +785,33 @@ mod test {
 
         check::<U2>();
         check::<U3>();
+    }
+
+    fn check_byte_encode_into<D: super::EncodingSize>(values: &[u16; 256]) {
+        let mask = (1 << D::USIZE) - 1;
+        for fill in [0, mask] {
+            let p = Polynomial::new(Array::from_fn(|i| Elem::new((values[i] | fill) & mask)));
+            let mut bytes = [0u8; 32 * 12];
+            let bytes = &mut bytes[..32 * D::USIZE];
+            super::byte_encode_into::<D>(&p, bytes);
+            let expected = Encode::<D>::encode(&p);
+            assert_eq!(&*bytes, expected.as_slice());
+        }
+    }
+
+    #[test]
+    fn byte_encode_into_matches_module_lattice() {
+        for seed in 0..64u16 {
+            let mut state = seed.wrapping_mul(0x9e37).wrapping_add(1);
+            let values = core::array::from_fn(|_| {
+                state = state.wrapping_mul(25173).wrapping_add(13849);
+                state
+            });
+            check_byte_encode_into::<U1>(&values);
+            check_byte_encode_into::<U4>(&values);
+            check_byte_encode_into::<U5>(&values);
+            check_byte_encode_into::<U10>(&values);
+            check_byte_encode_into::<U11>(&values);
+        }
     }
 }
