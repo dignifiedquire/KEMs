@@ -346,6 +346,50 @@ mod tests {
         assert_eq!(key, imported);
     }
 
+    #[cfg(feature = "zeroize")]
+    fn check_drops<P>()
+    where
+        P: Kem<EncapsulationKey = EncapsulationKey<P>, SharedKeySize = U32> + KemParams,
+    {
+        use crate::{
+            algebra::{NttVector, Polynomial, Vector},
+            intermediate::tests::count_drops,
+        };
+        use core::any::type_name;
+        use getrandom::{SysRng, rand_core::UnwrapErr};
+        use kem::Encapsulate;
+
+        let types = [
+            type_name::<B32>(),
+            type_name::<Array<u8, U64>>(),
+            type_name::<Vector<P::K>>(),
+            type_name::<NttVector<P::K>>(),
+            type_name::<Polynomial>(),
+            type_name::<Ciphertext<P>>(),
+        ];
+        let mut rng = UnwrapErr(SysRng);
+
+        let mut dk = None;
+        let generate = || dk = DecapsulationKey::<P>::try_generate_from_rng(&mut rng).ok();
+        assert_eq!(count_drops(types, generate), [2, 1, 2, 1, 0, 0]);
+        let dk = dk.unwrap();
+
+        let mut ct = None;
+        let encapsulate = || ct = Some(dk.ek.encapsulate_with_rng(&mut rng).0);
+        assert_eq!(count_drops(types, encapsulate), [1, 1, 3, 1, 3, 0]);
+
+        let decapsulate = || _ = dk.decapsulate(&ct.unwrap());
+        assert_eq!(count_drops(types, decapsulate), [2, 1, 3, 1, 5, 1]);
+    }
+
+    #[cfg(feature = "zeroize")]
+    #[test]
+    fn key_encapsulation_drops_its_intermediates() {
+        check_drops::<MlKem512>();
+        check_drops::<MlKem768>();
+        check_drops::<MlKem1024>();
+    }
+
     #[test]
     fn equality_compares_all_key_components() {
         key_equality::<MlKem512>();

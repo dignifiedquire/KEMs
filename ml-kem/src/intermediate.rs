@@ -120,6 +120,8 @@ impl<T: Wipe> Drop for Intermediate<T> {
         self.value.wipe();
         // The value is not read again, so without the barrier the compiler removes the stores.
         zeroize::optimization_barrier(&self.value);
+        #[cfg(test)]
+        tests::record::<T>();
     }
 }
 
@@ -127,9 +129,39 @@ impl<T: Wipe> Drop for Intermediate<T> {
 impl<T: Wipe> zeroize::ZeroizeOnDrop for Intermediate<T> {}
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[cfg(not(feature = "zeroize"))]
     use super::Intermediate;
+
+    #[cfg(feature = "zeroize")]
+    extern crate alloc;
+    #[cfg(feature = "zeroize")]
+    extern crate std;
+
+    #[cfg(feature = "zeroize")]
+    std::thread_local! {
+        static DROPS: core::cell::RefCell<alloc::vec::Vec<&'static str>> =
+            const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+    }
+
+    #[cfg(feature = "zeroize")]
+    pub(super) fn record<T>() {
+        DROPS.with(|dropped| dropped.borrow_mut().push(core::any::type_name::<T>()));
+    }
+
+    /// Counts the intermediates of each type in `types` dropped by `operation`.
+    #[cfg(feature = "zeroize")]
+    pub(crate) fn count_drops<const N: usize>(
+        types: [&'static str; N],
+        operation: impl FnOnce(),
+    ) -> [usize; N] {
+        DROPS.with(|dropped| dropped.borrow_mut().clear());
+        operation();
+        DROPS.with(|dropped| {
+            let dropped = dropped.borrow();
+            types.map(|name| dropped.iter().filter(|other| **other == name).count())
+        })
+    }
 
     #[cfg(feature = "zeroize")]
     mod with_zeroize {

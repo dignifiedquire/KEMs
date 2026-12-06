@@ -480,6 +480,62 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "zeroize")]
+    #[test]
+    fn prepared_operand_drops_as_intermediates() {
+        use crate::intermediate::tests::count_drops;
+
+        let operand = PreparedNtt::new(&NttPolynomial::default());
+        let types = [core::any::type_name::<[i16; 128]>()];
+        assert_eq!(count_drops(types, || drop(operand)), [3]);
+    }
+
+    #[cfg(feature = "zeroize")]
+    #[test]
+    fn kernels_drop_their_temporaries() {
+        use crate::intermediate::tests::count_drops;
+        use array::typenum::U3;
+        use core::any::type_name;
+
+        let types = [
+            type_name::<[i16; 256]>(),
+            type_name::<[i32; 128]>(),
+            type_name::<NttPolynomial>(),
+        ];
+        let f = Array::from_fn(|_| Elem::new(1));
+        let v: NttVector<U3> = NttVector::new(Array::from_fn(|_| NttPolynomial::new(f)));
+        let rows = Array::from_fn(|_| v.clone());
+        let prepared = output_of(|out| prepare(&v, out));
+
+        let kernels: [(&dyn Fn(), [usize; 3]); 6] = [
+            (&|| add_assign(&mut f.clone(), &f), [2, 0, 0]),
+            (&|| sub_assign(&mut f.clone(), &f), [2, 0, 0]),
+            (&|| _ = output_of(|out| ntt(&f, out)), [2, 0, 0]),
+            (&|| _ = output_of(|out| ntt_inverse(&f, out)), [2, 0, 0]),
+            (
+                &|| {
+                    let multiply = |out: &mut Polynomial| {
+                        multiply_accumulate_and_ntt_inverse(&v, &prepared, out);
+                    };
+                    _ = output_of(multiply);
+                },
+                [4, 2, 1],
+            ),
+            (
+                &|| {
+                    let multiply = |out: &mut Vector<U3>| {
+                        matrix_transpose_multiply_and_ntt_inverse(&rows, &prepared, out);
+                    };
+                    _ = output_of(multiply);
+                },
+                [12, 6, 1],
+            ),
+        ];
+        for (kernel, expected) in kernels {
+            assert_eq!(count_drops(types, kernel), expected);
+        }
+    }
+
     /// Largest possible sums stay inside the Montgomery domain.
     #[test]
     fn multiply_accumulate_extremes() {
