@@ -113,6 +113,10 @@ fn rej_uniform(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize {
 }
 
 pub(crate) fn matrix_sample_ntt<K: ArraySize>(rho: &B32, transpose: bool) -> NttMatrix<K> {
+    if let Some(matrix) = backend::matrix_sample_ntt(rho, transpose) {
+        return matrix;
+    }
+
     NttMatrix::new(Array::from_fn(|i| {
         NttVector::new(Array::from_fn(|j| {
             let (i, j) = if transpose { (j, i) } else { (i, j) };
@@ -161,6 +165,10 @@ where
     Eta: CbdSamplingSize,
     K: ArraySize,
 {
+    if let Some(vector) = backend::sample_poly_vec_cbd::<Eta, K>(sigma, start_n) {
+        return vector;
+    }
+
     Vector::new(Array::from_fn(|i| {
         let i: u8 = Truncate::truncate(i);
         let N = start_n + i;

@@ -104,3 +104,15 @@ pub(super) fn to_fips_order(a: &Buffer<256>) -> Array<Elem, U256> {
     }
     out
 }
+
+/// The number of Keccak states permuted together.
+pub(super) const LANES: usize = 2;
+
+pub(super) use provasm_keccak::Sha3 as KeccakCpu;
+
+/// Keccak-f[1600] on each state.
+pub(super) fn keccak(states: &mut [u64; 25 * LANES], cpu: KeccakCpu) {
+    #[cfg(test)]
+    super::record_permutation();
+    provasm_keccak::aarch64::sha3_keccak2_f1600(states, cpu);
+}

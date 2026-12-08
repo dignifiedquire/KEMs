@@ -39,6 +39,7 @@ pkcs8 = { version = "0.11", optional = true, default-features = false }
 zeroize = { version = "1.8.1", optional = true, default-features = false }
 
 [target.'cfg(all(any(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"), target_arch = "x86_64"), target_pointer_width = "64", not(ml_kem_backend = "soft")))'.dependencies]
+provasm-keccak = { version = "0.0.0", git = "https://github.com/dignifiedquire/provasm", rev = "7eeda3d0687d1514725b0499c9966b7371ddfc76" }
 provasm-ml-kem = { version = "0.0.0", git = "https://github.com/dignifiedquire/provasm", rev = "7eeda3d0687d1514725b0499c9966b7371ddfc76" }
 
 [dev-dependencies]

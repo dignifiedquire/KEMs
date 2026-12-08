@@ -869,6 +869,7 @@ dependencies = [
  "num-rational",
  "pkcs8",
  "proptest",
+ "provasm-keccak",
  "provasm-ml-kem",
  "rand_core",
  "serde",
@@ -1137,6 +1138,14 @@ version = "0.0.0"
 source = "git+https://github.com/dignifiedquire/provasm?rev=7eeda3d0687d1514725b0499c9966b7371ddfc76#7eeda3d0687d1514725b0499c9966b7371ddfc76"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "provasm-keccak"
+version = "0.0.0"
+source = "git+https://github.com/dignifiedquire/provasm?rev=7eeda3d0687d1514725b0499c9966b7371ddfc76#7eeda3d0687d1514725b0499c9966b7371ddfc76"
+dependencies = [
+ "provasm-core",
 ]
 
 [[package]]

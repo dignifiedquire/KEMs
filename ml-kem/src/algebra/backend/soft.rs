@@ -6,7 +6,26 @@ pub(crate) use super::montgomery::{
     multiply_accumulate_and_ntt_inverse, prepare,
 };
 
-use super::Elem;
+use super::{Elem, NttMatrix, Vector};
+use crate::{B32, param::CbdSamplingSize};
+use array::ArraySize;
+
+/// Returns `None`: the portable code has no batched matrix expansion.
+pub(super) fn matrix_sample_ntt<K: ArraySize>(
+    _rho: &B32,
+    _transpose: bool,
+) -> Option<NttMatrix<K>> {
+    None
+}
+
+/// Returns `None`: the portable code has no batched sampling.
+pub(super) fn sample_poly_vec_cbd<Eta, K>(_sigma: &B32, _start_n: u8) -> Option<Vector<K>>
+where
+    Eta: CbdSamplingSize,
+    K: ArraySize,
+{
+    None
+}
 
 /// Fills `coeffs` from the first XOF blocks and returns the number of coefficients.
 pub(super) fn rej_uniform_initial(coeffs: &mut [Elem; 256], bytes: &[u8; 504]) -> usize {

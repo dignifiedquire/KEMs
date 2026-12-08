@@ -1,13 +1,21 @@
 //! The kernels on the s2n-bignum routines of `provasm-ml-kem`.
 
-use super::{Elem, NttPolynomial, NttVector, Polynomial, Vector, montgomery};
+use super::{Elem, NttMatrix, NttPolynomial, NttVector, Polynomial, Vector, montgomery};
+use crate::{
+    B32,
+    crypto::{PRF, PrfOutput, XOF},
+    param::CbdSamplingSize,
+};
 use array::{Array, ArraySize, typenum::U256};
 use provasm_ml_kem::Aligned32;
-use routines::{Buffer, Cpu};
+use routines::{Buffer, Cpu, KeccakCpu, LANES};
+use sponge::{SHAKE128_RATE, SHAKE256_RATE, Shake};
 
 #[cfg_attr(target_arch = "aarch64", path = "provasm/aarch64.rs")]
 #[cfg_attr(target_arch = "x86_64", path = "provasm/x86_64.rs")]
 mod routines;
+#[path = "provasm/sponge.rs"]
+mod sponge;
 
 /// Whether the kernels run assembly.
 #[cfg(test)]
@@ -27,7 +35,7 @@ pub(crate) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
     routines::ntt(&mut f, cpu);
     routines::reduce(&mut f, cpu);
     let output = NttPolynomial::new(routines::to_fips_order(&f));
-    wipe(&mut f);
+    wipe(&mut f.0);
     output
 }
 
@@ -45,6 +53,142 @@ pub(super) fn rej_uniform_initial(coeffs: &mut [Elem; 256], bytes: &[u8; 504]) -
         *coeff = Elem::new(value.cast_unsigned());
     }
     n
+}
+
+/// Expands the matrix with Algorithm 7 on `LANES` SHAKE128 instances at once.
+///
+/// Returns `None` without the CPU extension the Keccak routine needs.
+pub(super) fn matrix_sample_ntt<K: ArraySize>(rho: &B32, transpose: bool) -> Option<NttMatrix<K>> {
+    let cpu = KeccakCpu::detect()?;
+    let mut matrix = NttMatrix::<K>::default();
+
+    let mut entries = matrix.0.iter_mut().zip(0u8..).flat_map(|(row, i)| {
+        let indexed = row.0.iter_mut().zip(0u8..);
+        indexed.map(move |(entry, j)| (entry, if transpose { [i, j] } else { [j, i] }))
+    });
+    loop {
+        let mut batch: [_; LANES] = core::array::from_fn(|_| entries.next());
+        match &mut batch {
+            [None, ..] => break,
+            [Some((entry, [j, i])), None, ..] => {
+                **entry = super::sample_ntt(&mut XOF(rho, *j, *i));
+            }
+            _ => sample_ntt_batch(rho, &mut batch, cpu),
+        }
+    }
+
+    Some(matrix)
+}
+
+/// Algorithm 7 for up to `LANES` matrix entries.
+fn sample_ntt_batch(
+    rho: &B32,
+    batch: &mut [Option<(&mut NttPolynomial, [u8; 2])>; LANES],
+    cpu: KeccakCpu,
+) {
+    let mut messages = [[0u8; 34]; LANES];
+    for (message, lane) in messages.iter_mut().zip(batch.iter()) {
+        let indices = lane.as_ref().map_or([0; 2], |(_, indices)| *indices);
+        for (byte, value) in message.iter_mut().zip(rho.iter().chain(&indices)) {
+            *byte = *value;
+        }
+    }
+    let mut xof = Shake::<SHAKE128_RATE>::new(&messages, cpu);
+
+    let mut bytes = [[0u8; 3 * SHAKE128_RATE]; LANES];
+    for start in [0, SHAKE128_RATE, 2 * SHAKE128_RATE] {
+        for (bytes, block) in bytes.iter_mut().zip(xof.squeeze_block()) {
+            for (byte, value) in bytes.iter_mut().skip(start).zip(block) {
+                *byte = value;
+            }
+        }
+    }
+
+    let mut coeffs = [[Elem::new(0); 256]; LANES];
+    let mut counts = [256; LANES];
+    let lanes = batch.iter().zip(&mut coeffs).zip(&mut counts).zip(&bytes);
+    for (((lane, coeffs), n), bytes) in lanes {
+        if lane.is_some() {
+            *n = rej_uniform_initial(coeffs, bytes);
+        }
+    }
+
+    while counts.iter().any(|n| *n < 256) {
+        let blocks = xof.squeeze_block();
+        for ((coeffs, n), block) in coeffs.iter_mut().zip(&mut counts).zip(&blocks) {
+            *n = super::rej_uniform(coeffs, *n, block);
+        }
+    }
+
+    for (lane, coeffs) in batch.iter_mut().zip(coeffs) {
+        if let Some((entry, _)) = lane {
+            **entry = NttPolynomial::new(coeffs.into());
+        }
+    }
+}
+
+/// Samples a vector with Algorithm 8 from `LANES` SHAKE256 instances at once.
+///
+/// Returns `None` without the CPU extension the Keccak routine needs.
+pub(super) fn sample_poly_vec_cbd<Eta, K>(sigma: &B32, start_n: u8) -> Option<Vector<K>>
+where
+    Eta: CbdSamplingSize,
+    K: ArraySize,
+{
+    let cpu = KeccakCpu::detect()?;
+    let mut vector = Vector::<K>::default();
+
+    let mut entries = vector.0.iter_mut().zip(start_n..);
+    loop {
+        let mut batch: [_; LANES] = core::array::from_fn(|_| entries.next());
+        match &mut batch {
+            [None, ..] => break,
+            [Some((entry, n)), None, ..] => {
+                **entry = super::sample_poly_cbd::<Eta>(&PRF::<Eta>(sigma, *n));
+            }
+            _ => sample_poly_cbd_batch::<Eta>(sigma, &mut batch, cpu),
+        }
+    }
+
+    Some(vector)
+}
+
+/// Algorithm 8 for up to `LANES` polynomials.
+fn sample_poly_cbd_batch<Eta: CbdSamplingSize>(
+    sigma: &B32,
+    batch: &mut [Option<(&mut Polynomial, u8)>; LANES],
+    cpu: KeccakCpu,
+) {
+    let mut messages = [[0u8; 33]; LANES];
+    for (message, lane) in messages.iter_mut().zip(batch.iter()) {
+        let n = lane.as_ref().map_or(0, |(_, n)| *n);
+        for (byte, value) in message.iter_mut().zip(sigma.iter().chain(&[n])) {
+            *byte = *value;
+        }
+    }
+    let mut prf = Shake::<SHAKE256_RATE>::new(&messages, cpu);
+    wipe(messages.as_flattened_mut());
+
+    let mut outputs: [PrfOutput<Eta>; LANES] =
+        core::array::from_fn(|_| PrfOutput::<Eta>::default());
+    let mut start = 0;
+    while start < outputs[0].len() {
+        let mut blocks = prf.squeeze_block();
+        for (output, block) in outputs.iter_mut().zip(&blocks) {
+            for (byte, value) in output.iter_mut().skip(start).zip(block) {
+                *byte = *value;
+            }
+        }
+        wipe(blocks.as_flattened_mut());
+        start += SHAKE256_RATE;
+    }
+
+    for (lane, output) in batch.iter_mut().zip(&mut outputs) {
+        if let Some((entry, _)) = lane {
+            **entry = super::sample_poly_cbd::<Eta>(output);
+        }
+        wipe(output.as_mut_slice());
+    }
 }
 
 /// Right operands of Algorithm 11 with their mulcache, computed once and reused across matrix
@@ -76,7 +220,7 @@ pub(crate) fn matrix_multiply<K: ArraySize>(
             routines::to_montgomery(&mut product, *cpu);
             routines::reduce(&mut product, *cpu);
             let output = NttPolynomial::new(routines::to_fips_order(&product));
-            wipe(&mut product);
+            wipe(&mut product.0);
             output
         })),
         Multiplicand::Portable(v) => montgomery::matrix_multiply(rows, v),
@@ -152,8 +296,8 @@ impl<const N: usize, const M: usize> Pair<N, M> {
             routines::mulcache(&mut f_cache, &f, cpu);
             *b = f.0;
             *cache = f_cache.0;
-            wipe(&mut f);
-            wipe(&mut f_cache);
+            wipe(&mut f.0);
+            wipe(&mut f_cache.0);
         }
 
         Self { b, cache }
@@ -171,12 +315,12 @@ impl<const N: usize, const M: usize> Pair<N, M> {
         for (polynomial, chunk) in a.zip(chunks) {
             let mut f = load_ntt(&polynomial.0, cpu);
             *chunk = f.0;
-            wipe(&mut f);
+            wipe(&mut f.0);
         }
 
         let mut product = Aligned32([0; 256]);
         basemul(&mut product, &lhs, &self.b, &self.cache, cpu);
-        wipe(&mut lhs);
+        wipe(&mut lhs.0);
         product
     }
 }
@@ -184,8 +328,8 @@ impl<const N: usize, const M: usize> Pair<N, M> {
 #[cfg(feature = "zeroize")]
 impl<const N: usize, const M: usize> Drop for Pair<N, M> {
     fn drop(&mut self) {
-        wipe(&mut self.b);
-        wipe(&mut self.cache);
+        wipe(&mut self.b.0);
+        wipe(&mut self.cache.0);
     }
 }
 
@@ -197,7 +341,7 @@ fn ntt_inverse(mut product: Buffer<256>, cpu: Cpu) -> Polynomial {
     for (coefficient, value) in output.0.iter_mut().zip(product.0) {
         *coefficient = Elem::new(value.cast_unsigned());
     }
-    wipe(&mut product);
+    wipe(&mut product.0);
     output
 }
 
@@ -216,14 +360,14 @@ fn load_ntt(input: &Array<Elem, U256>, cpu: Cpu) -> Buffer<256> {
     f
 }
 
-/// Zeroizes a buffer of possibly secret coefficients.
-#[cfg_attr(not(feature = "zeroize"), allow(clippy::needless_pass_by_ref_mut))]
-fn wipe<const N: usize>(buffer: &mut Buffer<N>) {
-    #[cfg(feature = "zeroize")]
-    zeroize::Zeroize::zeroize(buffer.0.as_mut_slice());
-    #[cfg(not(feature = "zeroize"))]
-    let _ = buffer;
+/// Zeroizes a buffer of possibly secret values.
+#[cfg(feature = "zeroize")]
+fn wipe<Z: zeroize::DefaultIsZeroes>(buffer: &mut [Z]) {
+    zeroize::Zeroize::zeroize(buffer);
 }
+
+#[cfg(not(feature = "zeroize"))]
+fn wipe<Z>(_buffer: &mut [Z]) {}
 
 #[cfg(test)]
 extern crate std;
@@ -233,7 +377,18 @@ std::thread_local! {
     static CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// Counts a call of a transform, multiplication, mulcache or Montgomery conversion routine.
+#[cfg(test)]
+std::thread_local! {
+    static PERMUTATIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Counts a call of the Keccak routine.
+#[cfg(test)]
+fn record_permutation() {
+    PERMUTATIONS.with(|calls| calls.set(calls.get() + 1));
+}
+
+/// Counts a call of a transform, multiplication, mulcache, conversion or sampling routine.
 #[cfg(test)]
 fn record_call() {
     CALLS.with(|calls| calls.set(calls.get() + 1));
@@ -403,6 +558,87 @@ mod tests {
     }
 
     #[test]
+    fn sampling_calls_the_keccak_routine() {
+        if KeccakCpu::detect().is_none() {
+            return;
+        }
+        let permutations = |operation: &dyn Fn()| {
+            let before = PERMUTATIONS.with(core::cell::Cell::get);
+            operation();
+            PERMUTATIONS.with(core::cell::Cell::get) - before
+        };
+        let seed = B32::from([5; 32]);
+        let batches = 4 / LANES;
+
+        let expand = || {
+            let _ = matrix_sample_ntt::<U2>(&seed, false);
+        };
+        assert!(permutations(&expand) >= 3 * batches);
+        let sample_eta2 = || {
+            let _ = sample_poly_vec_cbd::<U2, U4>(&seed, 0);
+        };
+        assert_eq!(permutations(&sample_eta2), batches);
+        let sample_eta3 = || {
+            let _ = sample_poly_vec_cbd::<U3, U4>(&seed, 0);
+        };
+        assert_eq!(permutations(&sample_eta3), 2 * batches);
+    }
+
+    fn portable_matrix<K: ArraySize>(rho: &B32, transpose: bool) -> NttMatrix<K> {
+        NttMatrix::new(Array::from_fn(|i| {
+            NttVector::new(Array::from_fn(|j| {
+                let (i, j) = if transpose { (j, i) } else { (i, j) };
+                let (i, j) = (u8::try_from(i).unwrap(), u8::try_from(j).unwrap());
+                crate::algebra::sample_ntt(&mut XOF(rho, j, i))
+            }))
+        }))
+    }
+
+    fn portable_noise<Eta: CbdSamplingSize, K: ArraySize>(sigma: &B32, start_n: u8) -> Vector<K> {
+        Vector::new(Array::from_fn(|i| {
+            let n = start_n + u8::try_from(i).unwrap();
+            crate::algebra::sample_poly_cbd::<Eta>(&PRF::<Eta>(sigma, n))
+        }))
+    }
+
+    fn check_sampling<K: module_lattice::ArraySize>(seed: &B32, start_n: u8) {
+        if KeccakCpu::detect().is_none() {
+            return;
+        }
+        for transpose in [false, true] {
+            assert_eq!(
+                matrix_sample_ntt::<K>(seed, transpose).unwrap(),
+                portable_matrix::<K>(seed, transpose)
+            );
+        }
+        assert_eq!(
+            sample_poly_vec_cbd::<U2, K>(seed, start_n).unwrap(),
+            portable_noise::<U2, K>(seed, start_n)
+        );
+        assert_eq!(
+            sample_poly_vec_cbd::<U3, K>(seed, start_n).unwrap(),
+            portable_noise::<U3, K>(seed, start_n)
+        );
+    }
+
+    #[test]
+    fn matrix_expansion_squeezes_past_three_blocks() {
+        if KeccakCpu::detect().is_none() {
+            return;
+        }
+        let mut longest = 0;
+        for seed in 0..200u8 {
+            let rho = B32::from([seed; 32]);
+            let before = PERMUTATIONS.with(core::cell::Cell::get);
+            let matrix = matrix_sample_ntt::<U2>(&rho, false).unwrap();
+            let squeezed = PERMUTATIONS.with(core::cell::Cell::get) - before;
+            assert_eq!(matrix, portable_matrix::<U2>(&rho, false));
+            longest = longest.max(squeezed);
+        }
+        assert!(longest > 3 * 4 / LANES);
+    }
+
+    #[test]
     fn key_encapsulation_calls_the_routines() {
         fn check<P>(k: usize)
         where
@@ -461,6 +697,14 @@ mod tests {
             let n = rej_uniform_initial(&mut assembly, &bytes);
             prop_assert_eq!(n, crate::algebra::rej_uniform(&mut portable, 0, &bytes));
             prop_assert_eq!(assembly, portable);
+        }
+
+        #[test]
+        fn sampling_matches_the_portable_code(seed in any::<[u8; 32]>(), start_n in 0u8..=8) {
+            let seed = B32::from(seed);
+            check_sampling::<U2>(&seed, start_n);
+            check_sampling::<U3>(&seed, start_n);
+            check_sampling::<U4>(&seed, start_n);
         }
 
         #[test]
