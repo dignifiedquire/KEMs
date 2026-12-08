@@ -85,6 +85,14 @@ pub(super) fn basemul_k4(
     mlkem::mlkem_basemul_k4(&mut r.0, &a.0, &b.0, &cache.0);
 }
 
+/// Algorithm 7, steps 3 to 15, from no coefficients. Returns their number, at most 256.
+pub(super) fn rej_uniform(r: &mut [i16; 256], bytes: &[u8; 504], _cpu: Cpu) -> usize {
+    #[cfg(test)]
+    super::record_call();
+    let n = mlkem::mlkem_rej_uniform_variable_time(r, bytes);
+    usize::try_from(n).map_or(256, |n| n.min(256))
+}
+
 /// Reorders `T_q` coefficients from the order of FIPS 203 to the order of the routines.
 pub(super) fn to_routine_order(_a: &mut Buffer<256>, _cpu: Cpu) {}
 

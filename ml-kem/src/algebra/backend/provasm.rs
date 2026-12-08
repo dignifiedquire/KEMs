@@ -31,6 +31,22 @@ pub(crate) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
     output
 }
 
+/// Fills `coeffs` from the first XOF blocks and returns the number of coefficients.
+///
+/// The time depends on `bytes`, as Algorithm 7 allows for the public matrix.
+pub(super) fn rej_uniform_initial(coeffs: &mut [Elem; 256], bytes: &[u8; 504]) -> usize {
+    let Some(cpu) = Cpu::detect() else {
+        return super::rej_uniform(coeffs, 0, bytes);
+    };
+
+    let mut accepted = [0; 256];
+    let n = routines::rej_uniform(&mut accepted, bytes, cpu);
+    for (coeff, value) in coeffs.iter_mut().zip(accepted).take(n) {
+        *coeff = Elem::new(value.cast_unsigned());
+    }
+    n
+}
+
 /// Right operands of Algorithm 11 with their mulcache, computed once and reused across matrix
 /// rows.
 #[allow(clippy::large_enum_variant, reason = "a short-lived stack value")]
@@ -399,7 +415,7 @@ mod tests {
                     B32::from([2; 32]),
                 ));
             };
-            assert_eq!(count_calls(generate), 5 * k);
+            assert_eq!(count_calls(generate), 5 * k + k * k);
             let dk = dk.unwrap();
 
             let mut ct = None;
@@ -407,14 +423,15 @@ mod tests {
                 let ek = dk.encapsulation_key();
                 ct = Some(ek.encapsulate_deterministic(&B32::from([3; 32])).0);
             };
-            assert_eq!(count_calls(encapsulate), 4 * k + 2);
+            let expansion = if cfg!(feature = "alloc") { 0 } else { k * k };
+            assert_eq!(count_calls(encapsulate), 4 * k + 2 + expansion);
             let ct = ct.unwrap();
 
             assert_eq!(
                 count_calls(|| {
                     let _ = dk.decapsulate(&ct);
                 }),
-                6 * k + 4
+                6 * k + 4 + expansion
             );
         }
 
@@ -426,7 +443,26 @@ mod tests {
         check::<MlKem1024>(4);
     }
 
+    fn xof_blocks() -> impl Strategy<Value = [u8; 504]> {
+        let byte = prop_oneof![4 => any::<u8>(), 1 => Just(0xff), 1 => Just(0x00)];
+        prop_oneof![
+            1 => Just([0x00; 504]),
+            1 => Just([0xff; 504]),
+            6 => vec(byte, 504).prop_map(|bytes| core::array::from_fn(|i| bytes[i])),
+        ]
+    }
+
     proptest! {
+        #[test]
+        fn rej_uniform_initial_matches_the_portable_code(bytes in xof_blocks()) {
+            let untouched = Elem::new(u16::MAX);
+            let mut assembly = [untouched; 256];
+            let mut portable = [untouched; 256];
+            let n = rej_uniform_initial(&mut assembly, &bytes);
+            prop_assert_eq!(n, crate::algebra::rej_uniform(&mut portable, 0, &bytes));
+            prop_assert_eq!(assembly, portable);
+        }
+
         #[test]
         fn ntt_matches_the_portable_code(input in coefficients()) {
             let output = ntt(&input);

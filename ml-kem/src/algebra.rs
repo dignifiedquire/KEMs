@@ -76,7 +76,7 @@ pub(crate) fn sample_ntt(B: &mut impl XofReader) -> NttPolynomial {
 
     let mut bytes = [0u8; 3 * SHAKE128_BLOCK_SIZE];
     B.read(&mut bytes);
-    let mut n = rej_uniform(&mut coeffs, 0, &bytes);
+    let mut n = backend::rej_uniform_initial(&mut coeffs, &bytes);
 
     while n < coeffs.len() {
         let mut block = [0u8; SHAKE128_BLOCK_SIZE];
