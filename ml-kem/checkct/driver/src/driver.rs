@@ -72,3 +72,22 @@ macro_rules! check_decapsulation {
 check_decapsulation!(decapsulate_512, MlKem512, 768, "fixtures/ek512.bin");
 check_decapsulation!(decapsulate_768, MlKem768, 1152, "fixtures/ek768.bin");
 check_decapsulation!(decapsulate_1024, MlKem1024, 1536, "fixtures/ek1024.bin");
+
+// Reaches `ByteEncode_12` on the secret `s_hat`, which decapsulation never encodes.
+// TODO: enable on RISC-V once the key import fits the analysis budget.
+#[cfg(not(target_arch = "riscv32"))]
+#[checkct]
+#[allow(deprecated)]
+pub fn expanded_key_round_trip_768() {
+    use ml_kem::{DecapsulationKey, ExpandedDecapsulationKey, ExpandedKeyEncoding, MlKem768};
+
+    black_box(PublicRng.next_u32());
+
+    let public = include_bytes!("fixtures/ek768.bin");
+    let mut expanded = ExpandedDecapsulationKey::<MlKem768>::default();
+    PrivateRng.fill_bytes(&mut expanded[..1152]);
+    expanded[1152..1152 + public.len()].copy_from_slice(public);
+    PrivateRng.fill_bytes(&mut expanded[1152 + public.len()..]);
+    let dk = DecapsulationKey::<MlKem768>::from_expanded(&expanded).unwrap();
+    black_box(dk.to_expanded_bytes());
+}
