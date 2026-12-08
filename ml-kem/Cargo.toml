@@ -36,7 +36,7 @@ shake = { version = "0.1", default-features = false }
 # optional dependencies
 const-oid = { version = "0.10.1", optional = true, default-features = false, features = ["db"] }
 pkcs8 = { version = "0.11", optional = true, default-features = false }
-zeroize = { version = "1.8.1", optional = true, default-features = false }
+zeroize = { version = "1.9", optional = true, default-features = false }
 
 [dev-dependencies]
 criterion = "0.7"
