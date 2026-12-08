@@ -3,8 +3,11 @@ use crate::{
     crypto::{PRF, PrfOutput, XOF},
     param::CbdSamplingSize,
 };
-use array::{Array, ArraySize, typenum::U1};
-use module_lattice::{Field, MultiplyNtt, Truncate};
+use array::{
+    Array, ArraySize,
+    typenum::{U1, U12},
+};
+use module_lattice::{Encode, EncodedPolynomial, Field, MultiplyNtt, Truncate};
 use sha3::digest::XofReader;
 
 mod montgomery;
@@ -124,6 +127,22 @@ pub(crate) fn matrix_sample_ntt<K: ArraySize>(rho: &B32, transpose: bool) -> Ntt
             sample_ntt(&mut xof)
         }))
     }))
+}
+
+/// Algorithm 4: `ByteEncode_12`
+pub(crate) fn byte_encode_12(p: &NttPolynomial) -> EncodedPolynomial<U12> {
+    match backend::byte_encode_12(&p.0) {
+        Some(bytes) => bytes.into(),
+        None => Encode::<U12>::encode(p),
+    }
+}
+
+/// Algorithm 5: `ByteDecode_12`
+pub(crate) fn byte_decode_12(bytes: &EncodedPolynomial<U12>) -> NttPolynomial {
+    match backend::byte_decode_12(bytes.as_ref()) {
+        Some(coefficients) => NttPolynomial::new(coefficients),
+        None => Encode::<U12>::decode(bytes),
+    }
 }
 
 /// Algorithm 8: `SamplePolyCBD_eta(B)`

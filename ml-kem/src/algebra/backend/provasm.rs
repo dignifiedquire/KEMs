@@ -96,10 +96,11 @@ fn sample_ntt_batch(
     let mut xof = Shake::<SHAKE128_RATE>::new(&messages, cpu);
 
     let mut bytes = [[0u8; 3 * SHAKE128_RATE]; LANES];
-    for start in [0, SHAKE128_RATE, 2 * SHAKE128_RATE] {
+    for index in 0..3 {
         for (bytes, block) in bytes.iter_mut().zip(xof.squeeze_block()) {
-            for (byte, value) in bytes.iter_mut().skip(start).zip(block) {
-                *byte = value;
+            let (chunks, _) = bytes.as_chunks_mut::<SHAKE128_RATE>();
+            if let Some(chunk) = chunks.get_mut(index) {
+                *chunk = block;
             }
         }
     }
@@ -171,16 +172,16 @@ fn sample_poly_cbd_batch<Eta: CbdSamplingSize>(
 
     let mut outputs: [PrfOutput<Eta>; LANES] =
         core::array::from_fn(|_| PrfOutput::<Eta>::default());
-    let mut start = 0;
-    while start < outputs[0].len() {
+    for index in 0..(64 * Eta::USIZE).div_ceil(SHAKE256_RATE) {
         let mut blocks = prf.squeeze_block();
         for (output, block) in outputs.iter_mut().zip(&blocks) {
-            for (byte, value) in output.iter_mut().skip(start).zip(block) {
-                *byte = *value;
+            if let Some(chunk) = output.chunks_mut(SHAKE256_RATE).nth(index) {
+                for (byte, value) in chunk.iter_mut().zip(block) {
+                    *byte = *value;
+                }
             }
         }
         wipe(blocks.as_flattened_mut());
-        start += SHAKE256_RATE;
     }
 
     for (lane, output) in batch.iter_mut().zip(&mut outputs) {
@@ -189,6 +190,26 @@ fn sample_poly_cbd_batch<Eta: CbdSamplingSize>(
         }
         wipe(output.as_mut_slice());
     }
+}
+
+/// Algorithm 4 for `d = 12`.
+pub(super) fn byte_encode_12(coefficients: &Array<Elem, U256>) -> Option<[u8; 384]> {
+    let cpu = Cpu::detect()?;
+    let mut f = load_ntt(coefficients, cpu);
+    let mut bytes = [0; 384];
+    routines::to_bytes(&mut bytes, &f, cpu);
+    wipe(&mut f.0);
+    Some(bytes)
+}
+
+/// Algorithm 5 for `d = 12`.
+pub(super) fn byte_decode_12(bytes: &[u8; 384]) -> Option<Array<Elem, U256>> {
+    let cpu = Cpu::detect()?;
+    let mut f = routines::from_bytes(bytes, cpu);
+    routines::reduce(&mut f, cpu);
+    let coefficients = routines::to_fips_order(&f);
+    wipe(&mut f.0);
+    Some(coefficients)
 }
 
 /// Right operands of Algorithm 11 with their mulcache, computed once and reused across matrix
@@ -406,9 +427,9 @@ mod tests {
         encapsulation_key::EncapsulationKey,
         param::KemParams,
     };
-    use array::typenum::{U1, U2, U3, U4, U32};
+    use array::typenum::{U1, U2, U3, U4, U12, U32};
     use kem::{Decapsulate, Kem};
-    use module_lattice::Field;
+    use module_lattice::{Encode, Field};
     use proptest::{collection::vec, prelude::*};
 
     const MAX: u16 = BaseField::Q - 1;
@@ -481,6 +502,26 @@ mod tests {
                 Elem::new((offset + 104 * i) % BaseField::Q)
             });
             assert_eq!(ntt(&input), montgomery::ntt(&input));
+        }
+    }
+
+    #[test]
+    fn byte_decode_12_of_every_12_bit_value() {
+        if Cpu::detect().is_none() {
+            return;
+        }
+        for offset in 0..4096u16 {
+            let values: [u16; 256] =
+                core::array::from_fn(|i| (offset + 17 * u16::try_from(i).unwrap()) % 4096);
+            let mut encoded = [0u8; 384];
+            for (bytes, pair) in encoded.chunks_mut(3).zip(values.chunks(2)) {
+                let packed = u32::from(pair[0]) | (u32::from(pair[1]) << 12);
+                bytes.copy_from_slice(&packed.to_le_bytes()[..3]);
+            }
+            let decoded = byte_decode_12(&encoded).unwrap();
+            for (coefficient, value) in decoded.iter().zip(values) {
+                assert_eq!(coefficient.0, value % BaseField::Q);
+            }
         }
     }
 
@@ -651,7 +692,7 @@ mod tests {
                     B32::from([2; 32]),
                 ));
             };
-            assert_eq!(count_calls(generate), 5 * k + k * k);
+            assert_eq!(count_calls(generate), 6 * k + k * k);
             let dk = dk.unwrap();
 
             let mut ct = None;
@@ -705,6 +746,30 @@ mod tests {
             check_sampling::<U2>(&seed, start_n);
             check_sampling::<U3>(&seed, start_n);
             check_sampling::<U4>(&seed, start_n);
+        }
+
+        #[test]
+        fn byte_encode_12_matches_the_portable_code(input in coefficients()) {
+            if Cpu::detect().is_none() {
+                return Ok(());
+            }
+            let portable = <NttPolynomial as Encode<U12>>::encode(&NttPolynomial::new(input));
+            let encoded = byte_encode_12(&input).unwrap();
+            prop_assert_eq!(&encoded[..], &portable[..]);
+            prop_assert_eq!(byte_decode_12(&encoded).unwrap(), input);
+        }
+
+        #[test]
+        fn byte_decode_12_matches_the_portable_code(bytes in any::<[u8; 32]>(), filler in any::<u8>()) {
+            if Cpu::detect().is_none() {
+                return Ok(());
+            }
+            let mut encoded = [filler; 384];
+            for (chunk, byte) in encoded.chunks_mut(12).zip(bytes) {
+                chunk[usize::from(byte % 12)] = byte;
+            }
+            let portable = <NttPolynomial as Encode<U12>>::decode(&encoded.into());
+            prop_assert_eq!(byte_decode_12(&encoded).unwrap(), portable.0);
         }
 
         #[test]

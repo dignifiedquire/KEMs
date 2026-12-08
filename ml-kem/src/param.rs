@@ -10,7 +10,10 @@
 //! know any details about object sizes.  For example, `VectorEncodingSize::flatten` needs to know
 //! that the size of an encoded vector is `K` times the size of an encoded polynomial.
 
-use crate::{B32, Ciphertext, Kem, algebra::NttVector};
+use crate::{
+    B32, Ciphertext, Kem,
+    algebra::{NttVector, byte_decode_12, byte_encode_12},
+};
 use array::{
     Array,
     typenum::{
@@ -23,7 +26,7 @@ use core::{
     ops::{Add, Div, Mul, Rem, Sub},
 };
 use module_lattice::{
-    ArraySize, Encode, EncodedPolynomialSize, EncodedVectorSize, EncodingSize, VectorEncodingSize,
+    ArraySize, EncodedPolynomialSize, EncodedVectorSize, EncodingSize, VectorEncodingSize,
 };
 
 #[cfg(doc)]
@@ -108,11 +111,13 @@ where
     type EncryptionKeySize = Sum<Self::NttVectorSize, U32>;
 
     fn encode_u12(p: &NttVector<Self::K>) -> EncodedNttVector<Self> {
-        Encode::<U12>::encode(p)
+        let polys = p.0.iter().map(byte_encode_12).collect();
+        <U12 as VectorEncodingSize<Self::K>>::flatten(polys)
     }
 
     fn decode_u12(v: &EncodedNttVector<Self>) -> NttVector<Self::K> {
-        Encode::<U12>::decode(v)
+        let polys = <U12 as VectorEncodingSize<Self::K>>::unflatten(v);
+        NttVector::new(polys.iter().map(|&x| byte_decode_12(x)).collect())
     }
 
     fn concat_ct(u: EncodedU<Self>, v: EncodedV<Self>) -> Ciphertext<Self> {

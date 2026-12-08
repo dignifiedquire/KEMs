@@ -95,6 +95,26 @@ pub(super) fn rej_uniform(r: &mut [i16; 256], bytes: &[u8; 504], cpu: Cpu) -> us
     usize::try_from(n).map_or(256, |n| n.min(256))
 }
 
+/// Algorithm 4 for `d = 12`, for any input in the order of the routines.
+pub(super) fn to_bytes(r: &mut [u8; 384], a: &Buffer<256>, cpu: Cpu) {
+    #[cfg(test)]
+    super::record_call();
+    // The theorem of `mlkem_tobytes` covers coefficients below `q` only.
+    let mut reduced = *a;
+    mlkem::mlkem_reduce(&mut reduced, cpu);
+    mlkem::mlkem_tobytes(r, &reduced, cpu);
+    super::wipe(&mut reduced.0);
+}
+
+/// Unpacks 12-bit values in the order of the routines, without reduction.
+pub(super) fn from_bytes(bytes: &[u8; 384], cpu: Cpu) -> Buffer<256> {
+    #[cfg(test)]
+    super::record_call();
+    let mut f = Aligned32([0; 256]);
+    mlkem::mlkem_frombytes(&mut f, bytes, cpu);
+    f
+}
+
 /// Reorders `T_q` coefficients from the order of FIPS 203 to the order of the routines.
 pub(super) fn to_routine_order(a: &mut Buffer<256>, cpu: Cpu) {
     mlkem::mlkem_unpack(a, cpu);
