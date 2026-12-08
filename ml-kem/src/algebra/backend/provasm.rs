@@ -1,0 +1,452 @@
+//! The kernels on the s2n-bignum routines of `provasm-ml-kem`.
+
+use super::{Elem, NttPolynomial, NttVector, Polynomial, Vector, montgomery};
+use array::{Array, ArraySize, typenum::U256};
+use provasm_ml_kem::Aligned32;
+use routines::{Buffer, Cpu};
+
+#[cfg_attr(target_arch = "aarch64", path = "provasm/aarch64.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "provasm/x86_64.rs")]
+mod routines;
+
+/// Whether the kernels run assembly.
+#[cfg(test)]
+pub(crate) const IS_ASSEMBLY: bool = true;
+
+type Basemul<const N: usize, const M: usize> =
+    fn(&mut Buffer<256>, &Buffer<N>, &Buffer<N>, &Buffer<M>, Cpu);
+
+/// Algorithm 9: `NTT`.
+pub(crate) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
+    let Some(cpu) = Cpu::detect() else {
+        return montgomery::ntt(input);
+    };
+
+    // Canonical coefficients are within the bound of 8191 the routine sets.
+    let mut f = load(input);
+    routines::ntt(&mut f, cpu);
+    routines::reduce(&mut f, cpu);
+    let output = NttPolynomial::new(routines::to_fips_order(&f));
+    wipe(&mut f);
+    output
+}
+
+/// Right operands of Algorithm 11 with their mulcache, computed once and reused across matrix
+/// rows.
+#[allow(clippy::large_enum_variant, reason = "a short-lived stack value")]
+pub(crate) enum Multiplicand<K: ArraySize> {
+    Assembly(Operands, Cpu),
+    Portable(Array<montgomery::PreparedNtt, K>),
+}
+
+pub(crate) fn prepare<K: ArraySize>(v: &NttVector<K>) -> Multiplicand<K> {
+    let polynomials = v.0.iter();
+    match (Cpu::detect(), K::USIZE) {
+        (Some(cpu), 2) => Multiplicand::Assembly(Operands::K2(Pair::new(polynomials, cpu)), cpu),
+        (Some(cpu), 3) => Multiplicand::Assembly(Operands::K3(Pair::new(polynomials, cpu)), cpu),
+        (Some(cpu), 4) => Multiplicand::Assembly(Operands::K4(Pair::new(polynomials, cpu)), cpu),
+        _ => Multiplicand::Portable(montgomery::prepare(v)),
+    }
+}
+
+/// `A * v`, for `A` given by rows.
+pub(crate) fn matrix_multiply<K: ArraySize>(
+    rows: &Array<NttVector<K>, K>,
+    v: &Multiplicand<K>,
+) -> NttVector<K> {
+    match v {
+        Multiplicand::Assembly(operands, cpu) => NttVector::new(Array::from_fn(|i| {
+            let mut product = operands.multiply_accumulate(rows[i].0.iter(), *cpu);
+            routines::to_montgomery(&mut product, *cpu);
+            routines::reduce(&mut product, *cpu);
+            let output = NttPolynomial::new(routines::to_fips_order(&product));
+            wipe(&mut product);
+            output
+        })),
+        Multiplicand::Portable(v) => montgomery::matrix_multiply(rows, v),
+    }
+}
+
+/// `NTT^-1(sum_j a[j] * b[j])`.
+pub(crate) fn multiply_accumulate_and_ntt_inverse<K: ArraySize>(
+    a: &NttVector<K>,
+    b: &Multiplicand<K>,
+) -> Polynomial {
+    match b {
+        Multiplicand::Assembly(operands, cpu) => {
+            ntt_inverse(operands.multiply_accumulate(a.0.iter(), *cpu), *cpu)
+        }
+        Multiplicand::Portable(b) => montgomery::multiply_accumulate_and_ntt_inverse(a, b),
+    }
+}
+
+/// `NTT^-1` of each entry of `A^T * v`, for `A` given by rows.
+pub(crate) fn matrix_transpose_multiply_and_ntt_inverse<K: ArraySize>(
+    rows: &Array<NttVector<K>, K>,
+    v: &Multiplicand<K>,
+) -> Vector<K> {
+    match v {
+        Multiplicand::Assembly(operands, cpu) => Vector::new(Array::from_fn(|i| {
+            let column = rows.iter().map(|row| &row.0[i]);
+            ntt_inverse(operands.multiply_accumulate(column, *cpu), *cpu)
+        })),
+        Multiplicand::Portable(v) => montgomery::matrix_transpose_multiply_and_ntt_inverse(rows, v),
+    }
+}
+
+/// The operands of the base multiplication routine for each rank.
+#[allow(clippy::large_enum_variant, reason = "a short-lived stack value")]
+pub(crate) enum Operands {
+    K2(Pair<512, 256>),
+    K3(Pair<768, 384>),
+    K4(Pair<1024, 512>),
+}
+
+impl Operands {
+    /// Returns `sum_j a[j] * b[j] / 2^16` in the order of the routines, in no particular range.
+    fn multiply_accumulate<'a>(
+        &self,
+        a: impl Iterator<Item = &'a NttPolynomial>,
+        cpu: Cpu,
+    ) -> Buffer<256> {
+        match self {
+            Self::K2(b) => b.multiply_accumulate(routines::basemul_k2, a, cpu),
+            Self::K3(b) => b.multiply_accumulate(routines::basemul_k3, a, cpu),
+            Self::K4(b) => b.multiply_accumulate(routines::basemul_k4, a, cpu),
+        }
+    }
+}
+
+/// `N / 256` polynomials in the order of the routines and their mulcache.
+pub(crate) struct Pair<const N: usize, const M: usize> {
+    b: Buffer<N>,
+    cache: Buffer<M>,
+}
+
+impl<const N: usize, const M: usize> Pair<N, M> {
+    fn new<'a>(polynomials: impl Iterator<Item = &'a NttPolynomial>, cpu: Cpu) -> Self {
+        let mut b = Aligned32([0; N]);
+        let mut cache = Aligned32([0; M]);
+
+        let (b_chunks, _) = b.0.as_chunks_mut::<256>();
+        let (cache_chunks, _) = cache.0.as_chunks_mut::<128>();
+        for ((polynomial, b), cache) in polynomials.zip(b_chunks).zip(cache_chunks) {
+            let mut f = load_ntt(&polynomial.0, cpu);
+            let mut f_cache = Aligned32([0; 128]);
+            routines::mulcache(&mut f_cache, &f, cpu);
+            *b = f.0;
+            *cache = f_cache.0;
+            wipe(&mut f);
+            wipe(&mut f_cache);
+        }
+
+        Self { b, cache }
+    }
+
+    fn multiply_accumulate<'a>(
+        &self,
+        basemul: Basemul<N, M>,
+        a: impl Iterator<Item = &'a NttPolynomial>,
+        cpu: Cpu,
+    ) -> Buffer<256> {
+        // Canonical coefficients are within the bound of 4096 the routine sets on `a`.
+        let mut lhs = Aligned32([0; N]);
+        let (chunks, _) = lhs.0.as_chunks_mut::<256>();
+        for (polynomial, chunk) in a.zip(chunks) {
+            let mut f = load_ntt(&polynomial.0, cpu);
+            *chunk = f.0;
+            wipe(&mut f);
+        }
+
+        let mut product = Aligned32([0; 256]);
+        basemul(&mut product, &lhs, &self.b, &self.cache, cpu);
+        wipe(&mut lhs);
+        product
+    }
+}
+
+#[cfg(feature = "zeroize")]
+impl<const N: usize, const M: usize> Drop for Pair<N, M> {
+    fn drop(&mut self) {
+        wipe(&mut self.b);
+        wipe(&mut self.cache);
+    }
+}
+
+/// Algorithm 10 of a base multiplication result. The routine removes the factor `2^-16`.
+fn ntt_inverse(mut product: Buffer<256>, cpu: Cpu) -> Polynomial {
+    routines::ntt_inverse_to_montgomery(&mut product, cpu);
+    routines::reduce(&mut product, cpu);
+    let mut output = Polynomial::default();
+    for (coefficient, value) in output.0.iter_mut().zip(product.0) {
+        *coefficient = Elem::new(value.cast_unsigned());
+    }
+    wipe(&mut product);
+    output
+}
+
+fn load(input: &Array<Elem, U256>) -> Buffer<256> {
+    let mut f = Aligned32([0; 256]);
+    for (value, coefficient) in f.0.iter_mut().zip(input) {
+        *value = coefficient.0.cast_signed();
+    }
+    f
+}
+
+/// Loads `T_q` coefficients in the order of the routines.
+fn load_ntt(input: &Array<Elem, U256>, cpu: Cpu) -> Buffer<256> {
+    let mut f = load(input);
+    routines::to_routine_order(&mut f, cpu);
+    f
+}
+
+/// Zeroizes a buffer of possibly secret coefficients.
+#[cfg_attr(not(feature = "zeroize"), allow(clippy::needless_pass_by_ref_mut))]
+fn wipe<const N: usize>(buffer: &mut Buffer<N>) {
+    #[cfg(feature = "zeroize")]
+    zeroize::Zeroize::zeroize(buffer.0.as_mut_slice());
+    #[cfg(not(feature = "zeroize"))]
+    let _ = buffer;
+}
+
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+std::thread_local! {
+    static CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Counts a call of a transform, multiplication, mulcache or Montgomery conversion routine.
+#[cfg(test)]
+fn record_call() {
+    CALLS.with(|calls| calls.set(calls.get() + 1));
+}
+
+#[cfg(test)]
+#[allow(clippy::integer_division_remainder_used, reason = "test inputs")]
+#[allow(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::*;
+    use crate::{
+        B32, MlKem512, MlKem768, MlKem1024,
+        algebra::{BaseField, NttInverse},
+        decapsulation_key::DecapsulationKey,
+        encapsulation_key::EncapsulationKey,
+        param::KemParams,
+    };
+    use array::typenum::{U1, U2, U3, U4, U32};
+    use kem::{Decapsulate, Kem};
+    use module_lattice::Field;
+    use proptest::{collection::vec, prelude::*};
+
+    const MAX: u16 = BaseField::Q - 1;
+
+    fn count_calls(operation: impl FnOnce()) -> usize {
+        let before = CALLS.with(core::cell::Cell::get);
+        operation();
+        CALLS.with(core::cell::Cell::get) - before
+    }
+
+    fn coefficients() -> impl Strategy<Value = Array<Elem, U256>> {
+        let extreme = prop_oneof![
+            Just(0),
+            Just(1),
+            Just(MAX),
+            Just(MAX / 2),
+            Just(MAX / 2 + 1)
+        ];
+        let coefficient = prop_oneof![6 => 0..=MAX, 1 => extreme.clone()];
+        prop_oneof![
+            1 => extreme.prop_map(|value| [value; 256].to_vec()),
+            5 => vec(coefficient, 256),
+        ]
+        .prop_map(|values| Array::from_fn(|i| Elem::new(values[i])))
+    }
+
+    fn ntt_vector<K: ArraySize>() -> impl Strategy<Value = NttVector<K>> {
+        vec(coefficients(), K::USIZE).prop_map(|polynomials| {
+            NttVector::new(Array::from_fn(|i| NttPolynomial::new(polynomials[i])))
+        })
+    }
+
+    fn matrix<K: ArraySize>() -> impl Strategy<Value = Array<NttVector<K>, K>> {
+        vec(ntt_vector::<K>(), K::USIZE).prop_map(|rows| Array::from_fn(|i| rows[i].clone()))
+    }
+
+    fn constant_vector<K: ArraySize>(value: u16) -> NttVector<K> {
+        NttVector::new(Array::from_fn(|_| {
+            NttPolynomial::new(Array::from_fn(|_| Elem::new(value)))
+        }))
+    }
+
+    fn check_products<K: module_lattice::ArraySize>(
+        rows: &Array<NttVector<K>, K>,
+        v: &NttVector<K>,
+    ) {
+        let assembly = prepare(v);
+        let portable = montgomery::prepare(v);
+        assert!(matches!(assembly, Multiplicand::Assembly(..)) == Cpu::detect().is_some());
+
+        assert_eq!(
+            matrix_multiply(rows, &assembly),
+            montgomery::matrix_multiply(rows, &portable)
+        );
+        assert_eq!(
+            matrix_transpose_multiply_and_ntt_inverse(rows, &assembly),
+            montgomery::matrix_transpose_multiply_and_ntt_inverse(rows, &portable)
+        );
+        assert_eq!(
+            multiply_accumulate_and_ntt_inverse(&rows[0], &assembly),
+            montgomery::multiply_accumulate_and_ntt_inverse(&rows[0], &portable)
+        );
+    }
+
+    #[test]
+    fn ntt_of_every_canonical_value() {
+        for offset in 0..BaseField::Q {
+            let input = Array::from_fn(|i| {
+                let i = u16::try_from(i).unwrap();
+                Elem::new((offset + 104 * i) % BaseField::Q)
+            });
+            assert_eq!(ntt(&input), montgomery::ntt(&input));
+        }
+    }
+
+    #[test]
+    fn products_of_extreme_operands() {
+        fn check<K: module_lattice::ArraySize>() {
+            for a in [0, 1, MAX / 2, MAX / 2 + 1, MAX] {
+                for b in [0, 1, MAX / 2, MAX / 2 + 1, MAX] {
+                    let rows = Array::from_fn(|_| constant_vector::<K>(a));
+                    check_products(&rows, &constant_vector::<K>(b));
+                }
+            }
+        }
+
+        check::<U2>();
+        check::<U3>();
+        check::<U4>();
+    }
+
+    #[test]
+    fn products_without_a_routine_use_the_portable_code() {
+        let v = constant_vector::<U1>(MAX);
+        assert!(matches!(prepare(&v), Multiplicand::Portable(_)));
+        let rows = Array([constant_vector::<U1>(MAX)]);
+        assert_eq!(
+            matrix_multiply(&rows, &prepare(&v)),
+            montgomery::matrix_multiply(&rows, &montgomery::prepare(&v))
+        );
+    }
+
+    #[test]
+    fn fips_order_inverts_routine_order() {
+        let Some(cpu) = Cpu::detect() else { return };
+        let input = Array::from_fn(|i| Elem::new(u16::try_from(i).unwrap()));
+        let reordered = load_ntt(&input, cpu);
+        assert_eq!(routines::to_fips_order(&reordered), input);
+    }
+
+    #[test]
+    fn kernels_call_the_routines() {
+        if Cpu::detect().is_none() {
+            return;
+        }
+        let f = Array::from_fn(|_| Elem::new(MAX));
+        assert_eq!(
+            count_calls(|| {
+                let _ = ntt(&f);
+            }),
+            1
+        );
+        assert_eq!(
+            count_calls(|| {
+                let _ = montgomery::ntt(&f);
+            }),
+            0
+        );
+
+        let v = constant_vector::<U3>(MAX);
+        let rows = Array::from_fn(|_| constant_vector::<U3>(MAX));
+        let mut prepared = None;
+        assert_eq!(count_calls(|| prepared = Some(prepare(&v))), 3);
+        let prepared = prepared.unwrap();
+        assert_eq!(
+            count_calls(|| {
+                let _ = matrix_multiply(&rows, &prepared);
+            }),
+            6
+        );
+        assert_eq!(
+            count_calls(|| {
+                let _ = multiply_accumulate_and_ntt_inverse(&v, &prepared);
+            }),
+            2
+        );
+    }
+
+    #[test]
+    fn key_encapsulation_calls_the_routines() {
+        fn check<P>(k: usize)
+        where
+            P: Kem<EncapsulationKey = EncapsulationKey<P>, SharedKeySize = U32> + KemParams,
+        {
+            let mut dk = None;
+            let generate = || {
+                dk = Some(DecapsulationKey::<P>::generate_deterministic(
+                    B32::from([1; 32]),
+                    B32::from([2; 32]),
+                ));
+            };
+            assert_eq!(count_calls(generate), 5 * k);
+            let dk = dk.unwrap();
+
+            let mut ct = None;
+            let encapsulate = || {
+                let ek = dk.encapsulation_key();
+                ct = Some(ek.encapsulate_deterministic(&B32::from([3; 32])).0);
+            };
+            assert_eq!(count_calls(encapsulate), 4 * k + 2);
+            let ct = ct.unwrap();
+
+            assert_eq!(
+                count_calls(|| {
+                    let _ = dk.decapsulate(&ct);
+                }),
+                6 * k + 4
+            );
+        }
+
+        if Cpu::detect().is_none() {
+            return;
+        }
+        check::<MlKem512>(2);
+        check::<MlKem768>(3);
+        check::<MlKem1024>(4);
+    }
+
+    proptest! {
+        #[test]
+        fn ntt_matches_the_portable_code(input in coefficients()) {
+            let output = ntt(&input);
+            prop_assert_eq!(&output, &montgomery::ntt(&input));
+            prop_assert_eq!(output.ntt_inverse(), Polynomial::new(input));
+        }
+
+        #[test]
+        fn products_match_the_portable_code_for_rank_2(rows in matrix::<U2>(), v in ntt_vector::<U2>()) {
+            check_products(&rows, &v);
+        }
+
+        #[test]
+        fn products_match_the_portable_code_for_rank_3(rows in matrix::<U3>(), v in ntt_vector::<U3>()) {
+            check_products(&rows, &v);
+        }
+
+        #[test]
+        fn products_match_the_portable_code_for_rank_4(rows in matrix::<U4>(), v in ntt_vector::<U4>()) {
+            check_products(&rows, &v);
+        }
+    }
+}

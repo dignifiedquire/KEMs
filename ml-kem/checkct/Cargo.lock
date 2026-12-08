@@ -116,11 +116,12 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "ml-kem"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "hybrid-array",
  "kem",
  "module-lattice",
+ "provasm-ml-kem",
  "rand_core 0.10.1",
  "sha3",
  "shake",
@@ -151,6 +152,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "provasm-core"
+version = "0.0.0"
+source = "git+https://github.com/dignifiedquire/provasm?rev=7eeda3d0687d1514725b0499c9966b7371ddfc76#7eeda3d0687d1514725b0499c9966b7371ddfc76"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "provasm-ml-kem"
+version = "0.0.0"
+source = "git+https://github.com/dignifiedquire/provasm?rev=7eeda3d0687d1514725b0499c9966b7371ddfc76#7eeda3d0687d1514725b0499c9966b7371ddfc76"
+dependencies = [
+ "provasm-core",
 ]
 
 [[package]]

@@ -9,8 +9,35 @@ use sha3::digest::XofReader;
 
 mod montgomery;
 
-pub(crate) use montgomery::{
-    PreparedNtt, matrix_multiply, matrix_transpose_multiply, multiply_accumulate, prepare,
+#[cfg_attr(
+    all(
+        any(
+            all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
+            target_arch = "x86_64"
+        ),
+        target_pointer_width = "64",
+        not(ml_kem_backend = "soft"),
+        not(miri)
+    ),
+    path = "algebra/backend/provasm.rs"
+)]
+#[cfg_attr(
+    not(all(
+        any(
+            all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
+            target_arch = "x86_64"
+        ),
+        target_pointer_width = "64",
+        not(ml_kem_backend = "soft"),
+        not(miri)
+    )),
+    path = "algebra/backend/soft.rs"
+)]
+mod backend;
+
+pub(crate) use backend::{
+    matrix_multiply, matrix_transpose_multiply_and_ntt_inverse,
+    multiply_accumulate_and_ntt_inverse, prepare,
 };
 
 module_lattice::define_field!(BaseField, u16, u32, u64, 3329);
@@ -155,7 +182,7 @@ impl Ntt for Polynomial {
     type Output = NttPolynomial;
 
     fn ntt(&self) -> NttPolynomial {
-        montgomery::ntt(&self.0)
+        backend::ntt(&self.0)
     }
 }
 
@@ -191,6 +218,7 @@ pub(crate) fn ntt_vector_add<K: ArraySize>(a: &NttVector<K>, b: &NttVector<K>) -
 
 /// The inverse NTT is the reverse of the Number Theoretic Transform, converting coefficient-wise
 /// products back into standard polynomial form while preserving correctness modulo the same prime.
+#[cfg(test)]
 #[allow(clippy::module_name_repetitions)]
 pub(crate) trait NttInverse {
     type Output;
@@ -198,6 +226,7 @@ pub(crate) trait NttInverse {
 }
 
 /// Algorithm 10: `NTT^{-1}`
+#[cfg(test)]
 impl NttInverse for NttPolynomial {
     type Output = Polynomial;
 
@@ -206,6 +235,7 @@ impl NttInverse for NttPolynomial {
     }
 }
 
+#[cfg(test)]
 impl<K: ArraySize> NttInverse for NttVector<K> {
     type Output = Vector<K>;
 
@@ -218,7 +248,7 @@ impl<K: ArraySize> NttInverse for NttVector<K> {
 impl MultiplyNtt for BaseField {
     fn multiply_ntt(lhs: &NttPolynomial, rhs: &NttPolynomial) -> NttPolynomial {
         let lhs = NttVector::<U1>::new(Array([lhs.clone()]));
-        multiply_accumulate(&lhs, &Array([PreparedNtt::new(rhs)]))
+        montgomery::multiply_accumulate(&lhs, &Array([montgomery::PreparedNtt::new(rhs)]))
     }
 }
 
@@ -333,12 +363,12 @@ mod test {
             super::matrix_sample_ntt::<U3>(&B32::from([8; 32]), false).0[0].clone();
         let v = super::prepare(&v);
         assert_eq!(
-            super::matrix_transpose_multiply(&a.0, &v),
-            super::matrix_multiply(&matrix_transpose(&a).0, &v)
+            super::matrix_transpose_multiply_and_ntt_inverse(&a.0, &v),
+            super::matrix_multiply(&matrix_transpose(&a).0, &v).ntt_inverse()
         );
         assert_eq!(
-            super::matrix_transpose_multiply(&a.0, &v),
-            super::matrix_multiply(&super::matrix_sample_ntt::<U3>(&rho, true).0, &v)
+            super::matrix_transpose_multiply_and_ntt_inverse(&a.0, &v),
+            super::matrix_multiply(&super::matrix_sample_ntt::<U3>(&rho, true).0, &v).ntt_inverse()
         );
     }
 
@@ -444,7 +474,7 @@ mod test {
             let b: NttVector<U3> =
                 NttVector::new(Array::from_fn(|i| NttPolynomial::new(pair[i + 3])));
             assert_eq!(
-                super::multiply_accumulate(&a, &super::prepare(&b)),
+                super::montgomery::multiply_accumulate(&a, &super::montgomery::prepare(&b)),
                 multiply_accumulate_reference(&a, &b)
             );
             assert_eq!(&a.0[0] * &b.0[0], {
@@ -453,6 +483,19 @@ mod test {
                 multiply_accumulate_reference(&a1, &b1)
             });
         }
+    }
+
+    #[test]
+    fn assembly_backend_is_selected_where_it_exists() {
+        let has_routines = cfg!(any(
+            all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
+            target_arch = "x86_64"
+        ));
+        let is_expected = has_routines
+            && cfg!(target_pointer_width = "64")
+            && !cfg!(ml_kem_backend = "soft")
+            && !cfg!(miri);
+        assert_eq!(super::backend::IS_ASSEMBLY, is_expected);
     }
 
     #[test]

@@ -6,7 +6,7 @@ Pure Rust implementation of the Module-Lattice-Based Key-Encapsulation Mechanism
 """
 version = "0.3.4"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 readme = "README.md"
 homepage = "https://github.com/RustCrypto/KEMs/tree/master/ml-kem"
@@ -38,12 +38,16 @@ const-oid = { version = "0.10.1", optional = true, default-features = false, fea
 pkcs8 = { version = "0.11", optional = true, default-features = false }
 zeroize = { version = "1.8.1", optional = true, default-features = false }
 
+[target.'cfg(all(any(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"), target_arch = "x86_64"), target_pointer_width = "64", not(ml_kem_backend = "soft")))'.dependencies]
+provasm-ml-kem = { version = "0.0.0", git = "https://github.com/dignifiedquire/provasm", rev = "7eeda3d0687d1514725b0499c9966b7371ddfc76" }
+
 [dev-dependencies]
 criterion = "0.7"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hex = { version = "0.4.3", features = ["serde"] }
 hex-literal = "1"
 num-rational = { version = "0.4.2", default-features = false, features = ["num-bigint"] }
+proptest = "1"
 serde = { version = "1.0.208", features = ["derive"] }
 serde_json = "1.0.125"
 

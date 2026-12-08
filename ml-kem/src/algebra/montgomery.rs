@@ -3,7 +3,7 @@
 //! Coefficients stay partially reduced as `i16` and are reduced only with Montgomery and Barrett
 //! (multiply, shift, add), so there are no secret-dependent selects. Kernels return `[0, q)`.
 
-use super::{Elem, GAMMA, NttPolynomial, NttVector, ZETA_POW_BITREV};
+use super::{Elem, GAMMA, NttPolynomial, NttVector, Polynomial, Vector, ZETA_POW_BITREV};
 use array::{Array, ArraySize, typenum::U256};
 
 pub(super) const Q: i16 = 3329;
@@ -315,6 +315,25 @@ pub(crate) fn matrix_transpose_multiply<K: ArraySize>(
     debug_assert!(K::USIZE <= 4);
     NttVector::new(Array::from_fn(|i| {
         accumulate(rows.iter().map(|row| &row.0[i]).zip(v.iter()))
+    }))
+}
+
+/// `NTT^-1(sum_j a[j] * b[j])`.
+pub(crate) fn multiply_accumulate_and_ntt_inverse<K: ArraySize>(
+    a: &NttVector<K>,
+    b: &Array<PreparedNtt, K>,
+) -> Polynomial {
+    Polynomial::new(ntt_inverse(&multiply_accumulate(a, b).0))
+}
+
+/// `NTT^-1` of each entry of `A^T * v`, for `A` given by rows.
+pub(crate) fn matrix_transpose_multiply_and_ntt_inverse<K: ArraySize>(
+    rows: &Array<NttVector<K>, K>,
+    v: &Array<PreparedNtt, K>,
+) -> Vector<K> {
+    let product = matrix_transpose_multiply(rows, v);
+    Vector::new(Array::from_fn(|i| {
+        Polynomial::new(ntt_inverse(&product.0[i].0))
     }))
 }
 

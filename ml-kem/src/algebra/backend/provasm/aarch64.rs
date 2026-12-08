@@ -1,0 +1,98 @@
+//! The `provasm-ml-kem` routines for aarch64.
+
+use crate::algebra::Elem;
+use array::{Array, typenum::U256};
+use provasm_ml_kem::{Aligned32, aarch64 as mlkem};
+
+pub(super) type Buffer<const N: usize> = Aligned32<[i16; N]>;
+
+/// Shows that the CPU has what the routines need. The backend is built only with NEON.
+#[derive(Clone, Copy)]
+pub(crate) struct Cpu;
+
+impl Cpu {
+    pub(super) fn detect() -> Option<Self> {
+        Some(Self)
+    }
+}
+
+/// Algorithm 9 for coefficients of at most 8191 in absolute value. Returns at most 23594.
+pub(super) fn ntt(a: &mut Buffer<256>, _cpu: Cpu) {
+    #[cfg(test)]
+    super::record_call();
+    mlkem::mlkem_ntt(&mut a.0);
+}
+
+/// Algorithm 10 times `2^16`, for any input. Returns at most 26624 in absolute value.
+pub(super) fn ntt_inverse_to_montgomery(a: &mut Buffer<256>, _cpu: Cpu) {
+    #[cfg(test)]
+    super::record_call();
+    mlkem::mlkem_intt(&mut a.0);
+}
+
+/// Reduces any input to `[0, q)`.
+pub(super) fn reduce(a: &mut Buffer<256>, _cpu: Cpu) {
+    mlkem::mlkem_reduce(&mut a.0);
+}
+
+/// Multiplies any input by `2^16`. Returns less than `q` in absolute value.
+pub(super) fn to_montgomery(a: &mut Buffer<256>, _cpu: Cpu) {
+    #[cfg(test)]
+    super::record_call();
+    mlkem::mlkem_tomont(&mut a.0);
+}
+
+pub(super) fn mulcache(x: &mut Buffer<128>, a: &Buffer<256>, _cpu: Cpu) {
+    #[cfg(test)]
+    super::record_call();
+    mlkem::mlkem_mulcache_compute(&mut x.0, &a.0);
+}
+
+/// `sum_j a[j] * b[j] / 2^16` for `a` of at most 4096 in absolute value.
+pub(super) fn basemul_k2(
+    r: &mut Buffer<256>,
+    a: &Buffer<512>,
+    b: &Buffer<512>,
+    cache: &Buffer<256>,
+    _cpu: Cpu,
+) {
+    #[cfg(test)]
+    super::record_call();
+    mlkem::mlkem_basemul_k2(&mut r.0, &a.0, &b.0, &cache.0);
+}
+
+pub(super) fn basemul_k3(
+    r: &mut Buffer<256>,
+    a: &Buffer<768>,
+    b: &Buffer<768>,
+    cache: &Buffer<384>,
+    _cpu: Cpu,
+) {
+    #[cfg(test)]
+    super::record_call();
+    mlkem::mlkem_basemul_k3(&mut r.0, &a.0, &b.0, &cache.0);
+}
+
+pub(super) fn basemul_k4(
+    r: &mut Buffer<256>,
+    a: &Buffer<1024>,
+    b: &Buffer<1024>,
+    cache: &Buffer<512>,
+    _cpu: Cpu,
+) {
+    #[cfg(test)]
+    super::record_call();
+    mlkem::mlkem_basemul_k4(&mut r.0, &a.0, &b.0, &cache.0);
+}
+
+/// Reorders `T_q` coefficients from the order of FIPS 203 to the order of the routines.
+pub(super) fn to_routine_order(_a: &mut Buffer<256>, _cpu: Cpu) {}
+
+/// Returns `T_q` coefficients in `[0, q)` in the order of FIPS 203.
+pub(super) fn to_fips_order(a: &Buffer<256>) -> Array<Elem, U256> {
+    let mut out = Array::<Elem, U256>::default();
+    for (coefficient, value) in out.iter_mut().zip(a.0) {
+        *coefficient = Elem::new(value.cast_unsigned());
+    }
+    out
+}

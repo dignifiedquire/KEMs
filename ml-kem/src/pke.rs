@@ -1,8 +1,8 @@
 use crate::B32;
 use crate::algebra::{
-    Ntt, NttInverse, NttMatrix, NttVector, Polynomial, Vector, matrix_multiply, matrix_sample_ntt,
-    matrix_transpose_multiply, multiply_accumulate, ntt_vector_add, poly_add, poly_sub, prepare,
-    sample_poly_cbd, sample_poly_vec_cbd, vector_add,
+    Ntt, NttMatrix, NttVector, Polynomial, Vector, matrix_multiply, matrix_sample_ntt,
+    matrix_transpose_multiply_and_ntt_inverse, multiply_accumulate_and_ntt_inverse, ntt_vector_add,
+    poly_add, poly_sub, prepare, sample_poly_cbd, sample_poly_vec_cbd, vector_add,
 };
 use crate::compress::Compress;
 use crate::crypto::{G, PRF};
@@ -114,7 +114,7 @@ where
         v.decompress::<P::Dv>();
 
         let u_hat = u.ntt();
-        let sTu = multiply_accumulate(&self.s_hat, &prepare(&u_hat)).ntt_inverse();
+        let sTu = multiply_accumulate_and_ntt_inverse(&self.s_hat, &prepare(&u_hat));
         let mut w = poly_sub(&v, &sTu);
         Encode::<U1>::encode(w.compress::<U1>())
     }
@@ -194,13 +194,13 @@ where
 
         let r_hat: NttVector<P::K> = r.ntt();
         let r_hat = prepare(&r_hat);
-        let ATr: Vector<P::K> = matrix_transpose_multiply(&A_hat.0, &r_hat).ntt_inverse();
+        let ATr: Vector<P::K> = matrix_transpose_multiply_and_ntt_inverse(&A_hat.0, &r_hat);
         let mut u = vector_add(&ATr, &e1);
 
         let mut mu: Polynomial = Encode::<U1>::decode(message);
         mu.decompress::<U1>();
 
-        let tTr: Polynomial = multiply_accumulate(&self.t_hat, &r_hat).ntt_inverse();
+        let tTr: Polynomial = multiply_accumulate_and_ntt_inverse(&self.t_hat, &r_hat);
         let mut v = poly_add(&poly_add(&tTr, &e2), &mu);
 
         let c1 = Encode::<P::Du>::encode(u.compress::<P::Du>());
